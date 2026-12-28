@@ -149,6 +149,21 @@ fn test_steps_stay_quick() {
   }
 }
 
+// Whether one element fits `:has` or `:nth-of-type` takes the whole page to
+// say: asked for every element, or for each around one, it's still asked once.
+fn test_wide_selectors_on_a_few_stay_quick() -> ! {
+  let page = html.parse(ours("<div>".repeat(500) + many("<p>x<b>y</b></p>")))
+  let deep = page.find("p") ?? page.whole()
+  quick("closest", fn() => (deep.closest("section:has(b)") ?? deep).name().len())
+  assert_eq((deep.closest("div:has(b)") ?? page.whole()).name(), "div")
+  let few = page.pick("div")
+  quick("filter", fn() => few.filter("div:has(b)").len() + few.without("p:nth-of-type(2)").len())
+  quick("matches", fn() => few.matches("p:nth-of-type(2)") ? 1 : 0)
+  let wide = html.selector("div:nth-of-type(1)")
+  quick("kept", fn() => wide.filter(few).len())
+  assert_eq(wide.filter(few).len(), 500)
+}
+
 fn test_changes_stay_quick() {
   var page = html.parse(ours("<ul>" + many("<li><b>x</b>")))
   let start = time.now_ns()

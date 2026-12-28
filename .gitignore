@@ -1,5 +1,10 @@
 .binx/
 binx.lock
 bench/rust/target/
+bench/pages/
+bench/go/bench
 tools/rust/target/
+interop/node_modules/
+interop/package-lock.json
+interop/out/
 .DS_Store

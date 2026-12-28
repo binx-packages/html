@@ -9,6 +9,7 @@ import selecting.choose
 import selecting.parse.{Compiled, compile}
 import tree.arena
 import tree.page.{Page}
+import tree.spreading.{nearest_all}
 import tree.walking
 import writing.source
 
@@ -343,12 +344,7 @@ type Node implements Nodes {
   // The first element in it that a CSS selector picks.
   @code(css)
   fn find(self, css: String) -> Node? {
-    self.first_of(sure(css))
-  }
-
-  fn first_of(self, all: Compiled) -> Node? {
-    let found = choose.choose(self.inside, all, self.id, choose.In, true, self.id)
-    found.len() == 0 ? none : Node(self.inside, found[0])
+    first_of(self, sure(css))
   }
 
   // All of them.
@@ -366,30 +362,41 @@ type Node implements Nodes {
   // Would a selector pick it?
   @code(css)
   fn matches(self, css: String) -> Bool {
-    self.fits(sure(css))
-  }
-
-  fn fits(self, all: Compiled) -> Bool {
-    self.is_element() and choose.choose(self.inside, all, self.id, choose.Only, true, self.id).len() > 0
+    fits(self, sure(css))
   }
 
   // The nearest that a selector picks: itself, or what it's in.
   @code(css)
   fn closest(self, css: String) -> Node? {
-    self.nearest(sure(css))
+    nearest(self, sure(css))
   }
+}
 
-  fn nearest(self, all: Compiled) -> Node? {
-    if self.fits(all) {
-      return self
-    }
-    for up in self.parents() {
-      if up.fits(all) {
-        return up
-      }
-    }
-    none
+// ================================================================ with a selector that was read
+
+fn first_of(node: Node, all: Compiled) -> Node? {
+  let found = choose.choose(node.inside, all, node.id, choose.In, true, node.id)
+  found.len() == 0 ? none : Node(node.inside, found[0])
+}
+
+fn fits(node: Node, all: Compiled) -> Bool {
+  node.is_element() and choose.choose(node.inside, all, node.id, choose.Only, true, node.id).len() > 0
+}
+
+fn nearest(node: Node, all: Compiled) -> Node? {
+  if choose.is_wide(all) and not all.scoped {
+    let found = nearest_all(node.inside.nodes, [node.id], choose.choose(node.inside, all, 0, choose.In, false, 0))
+    return found.len() == 0 ? none : Node(node.inside, found[0])
   }
+  if fits(node, all) {
+    return node
+  }
+  for up in node.parents() {
+    if fits(up, all) {
+      return up
+    }
+  }
+  none
 }
 
 // ================================================================ small ones

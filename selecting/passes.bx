@@ -366,10 +366,7 @@ fn pick_whole(n: List[Int], s: Bytes, more: List[Byte], program: List[Int], word
   var up = [0]
   var prev = [0]
   var next = [0]
-  var bits = [0]
   var index = [0]
-  var type_index = [0]
-  var type_last = [0]
   var totals = [0]           // of an element's children
   var biggest = 0
   var node = root
@@ -384,11 +381,8 @@ fn pick_whole(n: List[Int], s: Bytes, more: List[Byte], program: List[Int], word
       up.push(up_now)
       prev.push(prev_now)
       next.push(0)
-      bits.push(marks.len() > 0 ? marks[here - 1] : 0)
       index.push(index[prev_now] + 1)
-      type_index.push(0)
       totals.push(0)
-      type_last.push(0)
       if prev_now != 0 {
         next[prev_now] = here
       }
@@ -413,8 +407,15 @@ fn pick_whole(n: List[Int], s: Bytes, more: List[Byte], program: List[Int], word
   }
   let count = nodes.len()
 
+  var bits = List.filled(count, 0)
+  for i in 0..marks.len() {
+    bits[i + 1] = marks[i]
+  }
+
   // ---- places among those of the same name
 
+  var type_index = List.filled(needs & TYPES != 0 ? count : 0, 0)
+  var type_last = List.filled(needs & TYPES != 0 ? count : 0, 0)
   if needs & TYPES != 0 {
     // The last one so far of each name and namespace, whatever its parent.
     var last = List.filled(4 * (biggest + 1), 0)
@@ -485,8 +486,10 @@ fn pick_whole(n: List[Int], s: Bytes, more: List[Byte], program: List[Int], word
         let close = forward ? bits[up[e]] : near[e]
         c[AT_INDEX] = index[e]
         c[AT_LAST_INDEX] = totals[up[e]] - index[e] + 1
-        c[AT_TYPE] = type_index[e]
-        c[AT_LAST_TYPE] = type_last[e]
+        if type_index.len() > 0 {
+          c[AT_TYPE] = type_index[e]
+          c[AT_LAST_TYPE] = type_last[e]
+        }
         if lang.len() > 0 {
           c[AT_LANG] = lang[e]
           c[AT_INSIDE] = within[up[e]]

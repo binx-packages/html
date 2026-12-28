@@ -1,0 +1,31 @@
+/*
+  interop/clean.bx: cleans each page of a file in three ways: with the usual
+  rules, with wide ones, and to text alone. run.sh runs it.
+*/
+
+import fs
+import html
+import json
+import os
+
+fn main() -> ! {
+  let rules = html.Rules(
+    id_prefix: "u-",
+    styles: ["color"],
+    data_images: true,
+    comments: true,
+    iframes: ["example.com"],
+    attributes_from: ["data-"],
+    elements_from: ["x-"],
+  )
+  let wide = html.cleaner(rules.allow("p", ["id", "class"]).allow("a", ["target", "id"]))
+  let files = os.args()
+
+  let text = fs.read(files[0])
+  var out: List[String] = []
+  for line in text.trim().split("\n") {
+    let page: String = json.decode(line)
+    out.push(json.encode([html.clean(page), wide.clean(page), html.strip(page)]))
+  }
+  fs.write(files[1], out.join("\n") + "\n")
+}

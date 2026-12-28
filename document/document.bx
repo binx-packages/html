@@ -3,8 +3,8 @@
   html package: use `import html`.
 */
 
-import document.node.{Node, Nodes, sure, words_of}
-import document.selection.{Selection}
+import document.node.{Node, Nodes, first_of, sure, words_of}
+import document.selection.{Selection, found_in}
 import names.known
 import reading.building
 import reading.scanning.{is_letter}
@@ -122,7 +122,7 @@ type Document {
   // The first element that a CSS selector picks.
   @code(css)
   fn find(self, css: String) -> Node? {
-    self.whole().first_of(sure(css))
+    first_of(self.whole(), sure(css))
   }
 
   // All of them.
@@ -134,7 +134,7 @@ type Document {
   // The same as one thing, to filter and to change.
   @code(css)
   fn pick(self, css: String) -> Selection {
-    self.some([0]).found_in(sure(css))
+    found_in(self.some([0]), sure(css))
   }
 
   private fn some(self, ids: List[Int]) -> Selection {

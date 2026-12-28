@@ -113,6 +113,17 @@ fn choose(p: Page, all: Compiled, root: Int, place: Where, one: Bool, scope: Int
   one and sorted.len() > 1 ? [sorted[0]] : sorted
 }
 
+// Does it take the whole page to say whether one element fits? Then it's better
+// asked once for all of them.
+fn is_wide(all: Compiled) -> Bool {
+  for program in all.programs {
+    if program[NEEDS] & (WHOLE | BESIDE) != 0 {
+      return true
+    }
+  }
+  false
+}
+
 private fn both(a: List[Int], b: List[Int]) -> List[Int] {
   var out = a
   for node in b {

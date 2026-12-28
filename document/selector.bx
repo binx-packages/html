@@ -3,8 +3,8 @@
   outside the program. An inner part of the html package: use `import html`.
 */
 
-import document.node.{Node}
-import document.selection.{Selection}
+import document.node.{Node, first_of, fits, nearest}
+import document.selection.{Selection, kept}
 import selecting.choose
 import selecting.parse.{Compiled, Weight, compile}
 
@@ -18,11 +18,11 @@ fn selector(css: String) -> Selector! {
 
 type Selector {
   css: String
-  compiled: Compiled
+  private compiled: Compiled
 
   // The first element in a node that it picks.
   fn find(self, node: Node) -> Node? {
-    node.first_of(self.compiled)
+    first_of(node, self.compiled)
   }
 
   // All of them.
@@ -36,21 +36,21 @@ type Selector {
   }
 
   fn matches(self, node: Node) -> Bool {
-    node.fits(self.compiled)
+    fits(node, self.compiled)
   }
 
   // The nearest that it picks: the node, or what it's in.
   fn closest(self, node: Node) -> Node? {
-    node.nearest(self.compiled)
+    nearest(node, self.compiled)
   }
 
   // Of a selection, those that it picks, and those that it doesn't.
   fn filter(self, some: Selection) -> Selection {
-    some.kept(self.compiled, true)
+    kept(some, self.compiled, true)
   }
 
   fn without(self, some: Selection) -> Selection {
-    some.kept(self.compiled, false)
+    kept(some, self.compiled, false)
   }
 
   // How strong each selector between commas is, where styles compete.

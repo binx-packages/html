@@ -6,7 +6,7 @@
   there's nothing to undo: keep the earlier one in a variable.
 */
 
-import document.node.{Node, Nodes, nodes_of, sure}
+import document.node.{Node, Nodes, fits, nodes_of, sure}
 import selecting.choose
 import selecting.parse.{Compiled}
 import tree.arena
@@ -106,41 +106,17 @@ type Selection implements Nodes {
   // Those that a selector picks too.
   @code(css)
   fn filter(self, css: String) -> Selection {
-    self.kept(sure(css), true)
+    kept(self, sure(css), true)
   }
 
   // Those that it doesn't.
   @code(css)
   fn without(self, css: String) -> Selection {
-    self.kept(sure(css), false)
-  }
-
-  fn kept(self, all: Compiled, wanted: Bool) -> Selection {
-    if 16 * self.found.len() < self.inside.nodes.len() / arena.WIDTH {
-      return self.filter_with(fn(node) => node.fits(all) == wanted)
-    }
-    // For so many, once through the whole page is less work.
-    self.only(choose.choose(self.inside, all, 0, choose.In, false, 0), wanted)
+    kept(self, sure(css), false)
   }
 
   private fn only(self, others: List[Int], wanted: Bool) -> Selection {
-    self.marked(among(self.found, others), wanted)
-  }
-
-  // All that a selector picks in the page.
-  private fn everywhere(self, all: Compiled) -> List[Int] {
-    choose.choose(self.inside, all, 0, choose.In, false, 0)
-  }
-
-  // Those with a 1 at their place, or those without.
-  private fn marked(self, marks: List[Int], wanted: Bool) -> Selection {
-    var out: List[Int] = []
-    for i in 0..marks.len() {
-      if (marks[i] == 1) == wanted {
-        out.push(self.found[i])
-      }
-    }
-    self.with(out)
+    marked(self, among(self.found, others), wanted)
   }
 
   // Those that a function says yes to.
@@ -161,7 +137,7 @@ type Selection implements Nodes {
     if all.scoped {
       return self.filter_with(fn(node) => choose.choose(self.inside, all, node.id, choose.In, true, node.id).len() > 0)
     }
-    self.marked(holding_one(self.inside.nodes, self.found, self.everywhere(all)), true)
+    marked(self, holding_one(self.inside.nodes, self.found, everywhere(self, all)), true)
   }
 
   // Those that are in the other selection too, and those that aren't.
@@ -196,20 +172,7 @@ type Selection implements Nodes {
   // The elements in them that a selector picks.
   @code(css)
   fn find(self, css: String) -> Selection {
-    self.found_in(sure(css))
-  }
-
-  fn found_in(self, all: Compiled) -> Selection {
-    if self.found.len() == 1 or all.scoped {
-      var out: List[Int] = []
-      for id in self.found {
-        for other in choose.choose(self.inside, all, id, choose.In, false, id) {
-          out.push(other)
-        }
-      }
-      return self.with(self.found.len() == 1 ? out : unique(out))
-    }
-    self.with(within_all(self.inside.nodes, self.found, self.everywhere(all)))
+    found_in(self, sure(css))
   }
 
   // The elements right in them.
@@ -256,24 +219,24 @@ type Selection implements Nodes {
   // For each, the nearest that a selector picks: itself, or what it's in.
   @code(css)
   fn closest(self, css: String) -> Selection {
-    self.with(nearest_all(self.inside.nodes, self.found, self.everywhere(sure(css))))
+    self.with(nearest_all(self.inside.nodes, self.found, everywhere(self, sure(css))))
   }
 
   // ---- up to one that a selector picks, without it
 
   @code(css)
   fn parents_until(self, css: String) -> Selection {
-    self.with(along_all(self.inside.nodes, self.found, arena.PARENT, self.everywhere(sure(css))))
+    self.with(along_all(self.inside.nodes, self.found, arena.PARENT, everywhere(self, sure(css))))
   }
 
   @code(css)
   fn next_until(self, css: String) -> Selection {
-    self.with(along_all(self.inside.nodes, self.found, arena.NEXT, self.everywhere(sure(css))))
+    self.with(along_all(self.inside.nodes, self.found, arena.NEXT, everywhere(self, sure(css))))
   }
 
   @code(css)
   fn prev_until(self, css: String) -> Selection {
-    self.with(along_all(self.inside.nodes, self.found, arena.PREV, self.everywhere(sure(css))))
+    self.with(along_all(self.inside.nodes, self.found, arena.PREV, everywhere(self, sure(css))))
   }
 
   // ================================================================ what they say
@@ -281,13 +244,7 @@ type Selection implements Nodes {
   // Does a selector pick one of them?
   @code(css)
   fn matches(self, css: String) -> Bool {
-    let all = sure(css)
-    for id in self.found {
-      if Node(self.inside, id).fits(all) {
-        return true
-      }
-    }
-    false
+    not kept(self, sure(css), true).is_empty()
   }
 
   // The text of all of them, joined.
@@ -352,4 +309,46 @@ type Selection implements Nodes {
     }
     out.join("")
   }
+}
+
+// ================================================================ with a selector that was read
+
+// All that it picks in the page.
+private fn everywhere(some: Selection, all: Compiled) -> List[Int] {
+  choose.choose(some.inside, all, 0, choose.In, false, 0)
+}
+
+// The elements in these that it picks.
+fn found_in(some: Selection, all: Compiled) -> Selection {
+  if some.found.len() == 1 or all.scoped {
+    var out: List[Int] = []
+    for id in some.found {
+      for other in choose.choose(some.inside, all, id, choose.In, false, id) {
+        out.push(other)
+      }
+    }
+    return Selection(some.inside, some.found.len() == 1 ? out : unique(out))
+  }
+  Selection(some.inside, within_all(some.inside.nodes, some.found, everywhere(some, all)))
+}
+
+// Those of these that it picks, or those that it doesn't.
+fn kept(some: Selection, all: Compiled, wanted: Bool) -> Selection {
+  let few = 16 * some.found.len() < some.inside.nodes.len() / arena.WIDTH
+  if all.scoped or (few and not choose.is_wide(all)) {
+    return some.filter_with(fn(node) => fits(node, all) == wanted)
+  }
+  // For so many, once through the whole page is less work.
+  marked(some, among(some.found, everywhere(some, all)), wanted)
+}
+
+// Those with a 1 at their place, or those without.
+private fn marked(some: Selection, marks: List[Int], wanted: Bool) -> Selection {
+  var out: List[Int] = []
+  for i in 0..marks.len() {
+    if (marks[i] == 1) == wanted {
+      out.push(some.found[i])
+    }
+  }
+  Selection(some.inside, out)
 }

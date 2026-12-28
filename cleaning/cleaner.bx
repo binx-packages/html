@@ -61,8 +61,8 @@ fn strip(text: String) -> String {
 }
 
 type Cleaner {
-  rules: Rules
-  table: Table
+  private rules: Rules
+  private table: Table
 
   // Only what the rules allow, as HTML.
   @trusted(html)
