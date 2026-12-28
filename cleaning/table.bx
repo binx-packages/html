@@ -1,0 +1,359 @@
+/*
+  cleaning/table.bx: makes the numbers that cleaning/sweep.bx reads out of the
+  rules, and refuses rules that can't be safe. An inner part of the html
+  package: use `import html`.
+*/
+
+import cleaning.lists.{ADDRESSES, MANY_IDS, NEVER_ATTRIBUTES, NEVER_ELEMENTS, ONE_ID}
+import cleaning.rules.{Rel, Rules, classes_of}
+import cleaning.sweep
+import names.known
+import tree.arena
+import tree.page.{known_number, known_text}
+
+type Table {
+  rules: List[Int]
+  words: Bytes
+  names: List[String]          // those that HTML doesn't know
+}
+
+// Makes the table; `problem` says what is wrong with the rules.
+type Maker {
+  set: Rules
+  table: List[Int]
+  words: List[Byte] = []
+  names: List[String] = []
+  found: Int = 0
+  problem: String = ""
+
+  // The number of a name in the rules, in `found`: HTML's own, or one after.
+  private var fn number(self, name: String) {
+    self.found = known_number(name.to_bytes())
+    if self.found > 0 {
+      return
+    }
+    for i in 0..self.names.len() {
+      if self.names[i] == name {
+        self.found = known.KNOWN + i
+        return
+      }
+    }
+    self.names.push(name)
+    self.found = known.KNOWN + self.names.len() - 1
+  }
+
+  private var fn wrong(self, text: String) {
+    self.problem = self.problem == "" ? text : self.problem
+  }
+
+  // A text of the rules: `found` is its ref.
+  private var fn word(self, text: String) {
+    let start = self.words.len()
+    self.words.append(text.to_bytes())
+    self.found = arena.ref(start, self.words.len(), 1)
+  }
+
+  // ---- is a name one that may be allowed?
+
+  private var fn look_at_element(self, name: String) {
+    let number = known_number(name.to_bytes())
+    if name != name.lower() or not is_a_name(name) {
+      self.wrong("`{name}` isn't an element's name: small letters, digits and `-`")
+    } else if NEVER_ELEMENTS.contains(name) {
+      self.wrong("<{name}> can't be allowed: what's in it isn't read as other HTML is, or it acts on the whole page")
+    } else if name == "iframe" {
+      self.wrong("an <iframe> is allowed with `iframes: [\"www.example.com\"]`, by the sites it may show")
+    } else if (number == 0 or number >= known.SVG) and not name.contains("-") {
+      self.wrong("HTML has no element `{name}`; one of your own has a `-` in its name")
+    }
+  }
+
+  private var fn look_at_attribute(self, name: String) {
+    if name != name.lower() or not is_a_name(name) {
+      self.wrong("`{name}` isn't an attribute's name: small letters, digits and `-`")
+    } else if name.starts_with("on") {
+      self.wrong("`{name}` can't be allowed: it's a script")
+    } else if name == "style" {
+      self.wrong("`style` is allowed by its properties, `styles: [\"color\"]`")
+    } else if NEVER_ATTRIBUTES.contains(name) {
+      self.wrong("`{name}` can't be allowed: it isn't safe with any value")
+    } else if known_number(name.to_bytes()) == 0 and not name.contains("-") {
+      self.wrong("HTML has no attribute `{name}`; one of your own starts with `data-`")
+    }
+  }
+
+  // ---- the verdict on an attribute that may stay
+
+  fn verdict(self, element: String, name: String) -> Int {
+    var out = sweep.YES
+    if name == "srcset" or name == "imagesrcset" {
+      out = sweep.ADDRESSES
+    } else if ADDRESSES.contains(name) {
+      out = (element == "img" or element == "source") and name == "src" ? sweep.PICTURE : sweep.ADDRESS
+    }
+    let address = out != sweep.YES
+    let ids = self.set.id_prefix != "" and (ONE_ID.contains(name) or MANY_IDS.contains(name) or name == "href" or name == "usemap")
+    let later = has_change(self.set)
+    if later or ids or (address and self.set.base != "") or self.set.values.has("{element} {name}") {
+      out = out | sweep.LATER
+    }
+    out
+  }
+
+  private var fn schemes(self, list: List[String]) {
+    self.found = self.table.len()
+    self.table.push(list.len())
+    for scheme in list {
+      let s = scheme.lower().to_bytes()
+      if s.len() == 0 or s.len() > 16 or not is_a_name(scheme.lower()) {
+        self.wrong("`{scheme}` isn't the scheme of an address: \"https\", without `:`")
+        return
+      }
+      if ["javascript", "vbscript", "livescript", "data", "blob", "filesystem", "view-source"].contains(scheme.lower()) {
+        self.wrong("addresses with `{scheme}:` can't be allowed{scheme == "data" ? "; `data_images: true` is for images" : ": they can run a script"}")
+        return
+      }
+      self.table.push(letters(s, 0))
+      self.table.push(letters(s, 8))
+    }
+  }
+
+  private var fn rel(self, list: List[Rel]) {
+    if list.len() == 0 {
+      self.found = arena.MISSING
+      return
+    }
+    var words: List[String] = []
+    for one in list {
+      words.push(one.text())
+    }
+    self.word(words.join(" "))
+  }
+
+  // ================================================================ all of it
+
+  var fn make(self) {
+    let set = self.set
+    self.table = List.filled(sweep.SETTINGS, 0)
+
+    // ---- names first: how many there are says how long the tables are
+    var elements: List[String] = []
+    for name in set.elements.keys() {
+      self.look_at_element(name)
+      elements.push(name)
+    }
+    if set.iframes.len() > 0 {
+      elements.push("iframe")
+    }
+    for name in set.attributes {
+      self.look_at_attribute(name)
+      self.number(name)
+    }
+    var rows: List[List[String]] = []
+    for name in elements {
+      self.number(name)
+      var row = name == "iframe" ? ["src", "width", "height", "title"] : set.elements[name] ?? []
+      for one in row {
+        self.look_at_attribute(one)
+        self.number(one)
+      }
+      for extra in [set.values.keys(), set.given.keys()] {
+        for key in extra {
+          let parts = key.split(" ")
+          if parts.len() != 2 {
+            self.wrong("`{key}` should be an element, a space and an attribute: \"img loading\"")
+          } else if parts[0] == name {
+            self.look_at_attribute(parts[1])
+            self.number(parts[1])
+            row.push(parts[1])
+          }
+        }
+      }
+      rows.push(row)
+    }
+    if set.given.has("a rel") or set.given.has("area rel") {
+      self.wrong("what links say in `rel` is a setting of its own: `rel: [html.Nofollow]`")
+    }
+    for extra in [set.values.keys(), set.given.keys()] {
+      for key in extra {
+        if not elements.contains(key.split(" ")[0]) {
+          self.wrong("`{key}`: there is no rule that allows <{key.split(" ")[0]}>")
+        }
+      }
+    }
+    for start in set.attributes_from {
+      if not is_a_name(start) or not start.contains("-") {
+        self.wrong("`{start}` can't be how attributes' names start: \"data-\", with its `-`")
+      }
+    }
+    for start in set.elements_from {
+      if not is_a_name(start) or not start.contains("-") {
+        self.wrong("`{start}` can't be how elements' names start: \"my-\", with its `-`")
+      }
+    }
+    for one in set.styles {
+      if not is_a_name(one) {
+        self.wrong("`{one}` isn't a CSS property")
+      }
+    }
+    if self.problem != "" {
+      return
+    }
+
+    // ---- a row for each element
+    let count = known.KNOWN + self.names.len()
+    self.table[sweep.NAMES] = count
+    self.table[sweep.ELEMENTS] = self.table.len()
+    let start = self.table.len()
+    for _i in 0..sweep.ROW * count {
+      self.table.push(0)
+    }
+    for name in set.dropped {
+      let number = known_number(name.to_bytes())
+      if number > 0 {
+        self.table[start + sweep.ROW * number] = sweep.DROP
+      }
+    }
+
+    // ---- attributes that any element may have
+    let everywhere = self.table.len()
+    self.table[sweep.EVERYWHERE] = everywhere
+    for i in 0..count {
+      let name = i == 0 ? "" : i < known.KNOWN ? known_text(i) : self.names[i - known.KNOWN]
+      let by_start = starts_with_one(name, set.attributes_from) and not NEVER_ATTRIBUTES.contains(name)
+      self.table.push(set.attributes.contains(name) or by_start ? self.verdict("*", name) : sweep.NO)
+    }
+
+    for k in 0..elements.len() {
+      self.row(start, elements[k], rows[k])
+    }
+
+    // ---- the rest
+    self.schemes(set.schemes)
+    self.table[sweep.SCHEMES] = self.found
+    self.schemes(set.image_schemes)
+    self.table[sweep.IMAGE_SCHEMES] = self.found
+    self.table[sweep.RELATIVE] = set.relative ? 1 : 0
+    self.table[sweep.DATA_IMAGES] = set.data_images ? 1 : 0
+    self.table[sweep.COMMENTS] = set.comments ? 1 : 0
+    self.rel(set.rel)
+    self.table[sweep.REL] = self.found
+    match set.away_rel {
+      some(list) -> self.rel(list)
+      none -> {}
+    }
+    self.table[sweep.AWAY_REL] = self.found
+    self.table[sweep.AWAY_TARGET] = arena.MISSING
+    if set.away_in_new_tab {
+      self.word("_blank")
+      self.table[sweep.AWAY_TARGET] = self.found
+    }
+    self.table[sweep.BLANK] = arena.MISSING
+    if set.spaces {
+      self.word(" ")
+      self.table[sweep.BLANK] = self.found
+    }
+  }
+
+  // The row of one element, and its attributes.
+  private var fn row(self, start: Int, element: String, attributes: List[String]) {
+    let set = self.set
+    self.number(element)
+    let at = start + sweep.ROW * self.found
+    self.table[at] = element == "iframe" ? sweep.HOLLOW : sweep.STAYS
+    self.table[at + 1] = self.table.len()
+    var many = 0
+    for name in attributes {
+      let key = "{element} {name}"
+      var verdict = self.verdict(element, name)
+      if element == "iframe" and name == "src" {
+        verdict = sweep.ADDRESS | sweep.LATER
+      }
+      if not set.given.has(key) {
+        self.entry(name, verdict, 0)
+        many++
+      }
+    }
+    if classes_of(set, element).len() > 0 {
+      self.entry("class", sweep.YES | sweep.LATER, 0)
+      many++
+    }
+    if set.styles.len() > 0 {
+      self.entry("style", sweep.YES | sweep.LATER, 0)
+      many++
+    }
+    for key in set.given.keys() {
+      let parts = key.split(" ")
+      if parts[0] == element {
+        self.word(set.given[key] ?? "")
+        self.entry(parts[1], sweep.GIVEN, self.found)
+        many++
+      }
+    }
+    if element == "iframe" {
+      var words: List[String] = []
+      for one in set.sandbox {
+        words.push(one.text())
+      }
+      self.word(words.join(" "))
+      self.entry("sandbox", sweep.GIVEN, self.found)
+      many++
+    }
+    // What the rules say of links goes before what the text says.
+    if element == "a" or element == "area" {
+      if set.rel.len() > 0 or (set.away_rel ?? []).len() > 0 {
+        self.entry("rel", sweep.NO, 0)
+        many++
+      }
+      if set.away_in_new_tab {
+        self.entry("target", sweep.NO, 0)
+        many++
+      }
+    }
+    self.table[at + 2] = many
+  }
+
+  private var fn entry(self, name: String, verdict: Int, text: Int) {
+    self.number(name)
+    self.table.push(self.found)
+    self.table.push(verdict)
+    self.table.push(text)
+  }
+}
+
+// ================================================================ small ones
+
+private fn has_change(set: Rules) -> Bool {
+  match set.change {
+    some(_f) -> true
+    none -> false
+  }
+}
+
+// Eight letters of a scheme as a number, as sweep.bx counts them.
+private fn letters(s: Bytes, start: Int) -> Int {
+  var out = 0
+  for i in start..(s.len() < start + 8 ? s.len() : start + 8) {
+    out = out << 8 | s.byte(i)
+  }
+  out
+}
+
+private fn is_a_name(name: String) -> Bool {
+  for i in 0..name.len() {
+    let b = name.byte(i)
+    if not ((b >= 97 and b <= 122) or (b >= 48 and b <= 57) or b == 45 or b == 43 or b == 46 or b == 58 or b == 95) {
+      return false
+    }
+  }
+  name.len() > 0
+}
+
+fn starts_with_one(name: String, starts: List[String]) -> Bool {
+  for start in starts {
+    if name.starts_with(start) {
+      return true
+    }
+  }
+  false
+}

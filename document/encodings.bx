@@ -1,0 +1,109 @@
+/*
+  document/encodings.bx: a page as bytes, in whatever it's written in. An inner
+  part of the html package: use `import html`.
+*/
+
+import document.document.{Document, Options, parse_with}
+import document.node.{Node, as_text}
+import reading.letters
+
+// What a page can be written in, for this package.
+enum Encoding {
+  Utf8 = "utf-8"
+  Windows1252 = "windows-1252"     // ISO-8859-1 and ASCII too: browsers read those so
+  Utf16Le = "utf-16le"
+  Utf16Be = "utf-16be"
+}
+
+/*
+  Reads a page as bytes. What it's written in is what `options.charset` says
+  (from the header `Content-Type`), but for a mark at its start, which counts
+  more; or else what its own <meta> says. When none says it, it's UTF-8, or
+  Windows-1252 when it can't be UTF-8. Bytes that mean nothing become `�`.
+
+  It fails with `Invalid` for another encoding, naming it.
+*/
+fn parse_bytes(data: Bytes, options: Options) -> Document! {
+  parse_with(decoded(data, encoding_of(data, options.charset)), options)
+}
+
+// What it's written in, by the same rules.
+fn encoding_of(data: Bytes, charset: String) -> Encoding! {
+  if data.len() >= 2 {
+    let first = data.byte(0) << 8 | data.byte(1)
+    if first == 65279 {
+      return Utf16Be
+    }
+    if first == 65534 {
+      return Utf16Le
+    }
+    if first == 61371 and data.len() > 2 and data.byte(2) == 191 {
+      return Utf8
+    }
+  }
+  let said = charset != "" ? charset : said_in(data)
+  if said != "" {
+    return named(said)
+  }
+  match data.to_string() {
+    some(_text) -> Utf8
+    none -> Windows1252
+  }
+}
+
+private fn decoded(data: Bytes, encoding: Encoding) -> String {
+  match encoding {
+    Utf8 -> match data.to_string() {
+      some(text) -> text
+      none -> as_text(letters.from_utf8(data))
+    }
+    Windows1252 -> as_text(letters.from_windows(data))
+    Utf16Le -> unmarked(as_text(letters.from_utf16(data, true)))
+    Utf16Be -> unmarked(as_text(letters.from_utf16(data, false)))
+  }
+}
+
+private fn unmarked(text: String) -> String {
+  text.starts_with("﻿") ? text.slice(3, text.len()) : text
+}
+
+// Names of encodings, as servers and pages write them.
+private fn named(label: String) -> Encoding! {
+  let name = label.trim().lower()
+  match name {
+    "utf-8", "utf8", "unicode-1-1-utf-8", "x-unicode20utf8" -> Utf8
+    "windows-1252", "iso-8859-1", "iso8859-1", "iso_8859-1", "latin1", "l1", "cp1252", "x-cp1252", "ascii", "us-ascii", "cp819", "ibm819" -> Windows1252
+    "utf-16", "utf-16le", "ucs-2", "unicode" -> Utf16Le
+    "utf-16be", "unicodefffe" -> Utf16Be
+    _ -> Invalid("html: this page is in `{name}`, which this package doesn't read: make it UTF-8 first, and give the text to `html.parse`")
+  }
+}
+
+// What a <meta> in the first kilobyte says, or "". A page whose <meta> can be
+// read isn't in UTF-16, whatever it says.
+private fn said_in(data: Bytes) -> String {
+  let start = data.slice(0, data.len() < 1024 ? data.len() : 1024)
+  let page = parse_with(as_text(letters.from_windows(start)), Options())
+  for meta in page.find_all("meta") {
+    let said = said_by(meta)
+    if said != "" {
+      return said.lower().starts_with("utf-16") ? "utf-8" : said
+    }
+  }
+  ""
+}
+
+private fn said_by(meta: Node) -> String {
+  let charset = meta.attr("charset") ?? ""
+  if charset != "" or (meta.attr("http-equiv") ?? "").lower() != "content-type" {
+    return charset
+  }
+  // text/html; charset=iso-8859-1
+  let content = (meta.attr("content") ?? "").lower()
+  let at = content.find("charset=") ?? -1
+  if at < 0 {
+    return ""
+  }
+  let rest = content.slice(at + 8, content.len()).replace("\"", "").replace("'", "")
+  rest.slice(0, rest.find(";") ?? rest.len()).trim()
+}

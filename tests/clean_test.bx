@@ -1,0 +1,164 @@
+/*
+  tests/clean_test.bx: HTML from strangers. The attacks are those of DOMPurify's
+  tests and of ours; Rust's ammonia says what it leaves of the same texts.
+*/
+
+import cleaning.cleaner.{clean, cleaner}
+import cleaning.rules
+import document.document.{Document, Options, fragment, parse_with}
+import fs
+import json
+
+// ---------------------------------------------------------------- the same as ammonia
+
+// Ammonia's own lists.
+fn as_ammonia() -> rules.Rules {
+  rules.Rules(
+    rel: [rules.Noopener, rules.Noreferrer],
+    attributes: ["lang", "title"],
+    dropped: ["script", "style", "template"],
+    schemes: ["bitcoin", "ftp", "ftps", "geo", "http", "https", "im", "irc", "ircs", "magnet", "mailto", "mms", "mx", "news", "nntp", "openpgp4fpr", "sip", "sms", "smsto", "ssh", "tel", "url", "webcal", "wtai", "xmpp"],
+    image_schemes: ["http", "https", "ftp"],
+  )
+    .refuse(["address", "section", "tfoot"])
+    .refuse_attributes("data", ["value"])
+    .refuse_attributes("details", ["open"])
+    .refuse_attributes("img", ["loading"])
+    .refuse_attributes("li", ["value"])
+    .refuse_attributes("ol", ["reversed", "type"])
+    .refuse_attributes("time", ["datetime"])
+    .allow("bdo", ["dir"])
+    .allow("table", ["char", "charoff"])
+}
+
+/*
+  Where we do otherwise, and mean it: ammonia keeps the loose text of a drawing
+  or a formula, and loses what comes after the names of their parts where there
+  is no drawing; it reads <noscript> as a browser with scripts does, loses what
+  comes after `<?...>`, and an empty line at the start of a <pre>; and it doesn't
+  know <search> yet.
+*/
+fn is_ours_to_say(text: String) -> Bool {
+  let small = text.lower()
+  for part in ["<svg", "<math", "<noscript", "<?", "<pre>", "<search>", "<g>", "<mglyph", "<set/", "<animate/"] {
+    if small.contains(part) {
+      return true
+    }
+  }
+  false
+}
+
+fn test_the_same_as_ammonia() -> ! {
+  let made = cleaner(as_ammonia())
+  var same = 0
+  var apart = 0
+  var stricter = 0
+  var other = 0
+  var first = ""
+  for line in fs.read("tests/data/clean.txt").trim().split("\n") {
+    let case: List[String] = json.decode(line)
+    if is_ours_to_say(case[0]) {
+      apart++
+      continue
+    }
+    // It says `rel` of an <a> that leads nowhere.
+    let got = made.clean(case[0])
+    if got == case[1].replace("<a rel=\"noopener noreferrer\">", "<a>") {
+      same++
+    } else if case[1].contains("script:") and not got.contains("script:") {
+      // `&nbsp;javascript:x()`: no browser of today runs it. We take it out.
+      stricter++
+    } else {
+      other++
+      if other <= 60 {
+        first = first + "{json.encode(case[0])}\n   ours {json.encode(got)}\nammonia {json.encode(case[1])}\n"
+      }
+    }
+  }
+  assert(other == 0, first)
+  assert_eq([same, stricter, apart], [2312, 28, 600])
+}
+
+// ---------------------------------------------------------------- nothing gets through
+
+// What a browser does before it reads a scheme: this isn't the package's way.
+fn scheme(address: String) -> String {
+  var plain = ""
+  for i in 0..address.len() {
+    let b = address.byte(i)
+    if b > 32 and b < 127 {
+      plain = plain + address.slice(i, i + 1)
+    }
+  }
+  for i in 0..plain.len() {
+    if "/?#\\".contains(plain.slice(i, i + 1)) {
+      return ""
+    }
+    if plain.byte(i) == 58 {
+      return plain.slice(0, i).lower()
+    }
+  }
+  ""
+}
+
+// The first thing in a page that no rule allows, or "".
+fn fault(page: Document, set: rules.Rules) -> String {
+  for node in page.whole().descendants() {
+    let name = node.name()
+    if ["html", "head", "body"].contains(name) {
+      continue
+    }
+    // A browser adds these around the rows of a table.
+    if not set.elements.has(name) and not ["tbody", "colgroup", "tr"].contains(name) {
+      return "<{name}>"
+    }
+    for a in node.attrs() {
+      let own = set.elements[name] ?? []
+      let links = (name == "a" and a.name == "rel") or a.name == "rel"
+      if not own.contains(a.name) and not set.attributes.contains(a.name) and not links {
+        return "<{name} {a.name}>"
+      }
+      if ["href", "src", "cite", "srcset"].contains(a.name) {
+        let found = scheme(a.value)
+        if found != "" and not set.schemes.contains(found) {
+          return "{a.name}={a.value}"
+        }
+      }
+    }
+  }
+  page.html().contains("<!--") ? "a comment" : ""
+}
+
+// Read in each of the ways that a browser may read it, in each of the places
+// that a page may have it, only what the rules allow is there.
+fn test_nothing_else_is_left() -> ! {
+  let usual = rules.Rules()
+  let around = [
+    ["", ""],
+    ["<!DOCTYPE html><body><p>", "</p></body>"],
+    ["<table><tr><td>", "</td></tr></table>"],
+    ["<ul><li>", "</li></ul>"],
+    ["<h1><b><i>", "</i></b></h1>"],
+  ]
+  var looked = 0
+  for file in ["attacks.txt", "trees.txt"] {
+    for line in fs.read("tests/data/{file}").trim().split("\n") {
+      let case: List[String] = json.decode(line)
+      let left = clean(case[1])
+      for scripts in [false, true] {
+        for sides in around {
+          let page = parse_with(sides[0] + left + sides[1], Options(scripts: scripts))
+          let hosts = rules.Rules().allow("p", []).allow("ul", [])
+          let wrong = fault(page, hosts)
+          assert(wrong == "", "{json.encode(case[1])} leaves {wrong} in {json.encode(left)}")
+          looked++
+        }
+      }
+      // Cleaning what is clean changes nothing that matters.
+      let again = clean(left)
+      assert(fault(fragment(again), usual) == "", again)
+      assert_eq(clean(again), again)
+    }
+  }
+  assert(looked == 29400)
+}

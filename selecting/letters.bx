@@ -1,0 +1,198 @@
+/*
+  selecting/letters.bx: the letters of a CSS selector: names, texts in quotes,
+  numbers, spaces. An inner part of the html package: use `import html`.
+*/
+
+import reading.references.{hex, utf8}
+import reading.scanning.{is_digit, is_letter, is_space, lower}
+
+/*
+  Where the reader is in the selector. What a step found is in `got`, `number`
+  or `yes`, for the one that asked: a `var fn` gives nothing back.
+*/
+type Letters {
+  css: String
+  s: Bytes
+  i: Int = 0
+  got: String = ""
+  number: Int = 0
+  yes: Bool = false
+
+  // The first thing that is wrong.
+  problem: String = ""
+
+  fn at(self, ahead: Int) -> Int {
+    self.i + ahead < self.s.len() ? self.s.byte(self.i + ahead) : -1
+  }
+
+  // Keeps the first thing that is wrong, and goes to the end: there every step
+  // stops.
+  var fn wrong(self, what: String) {
+    if self.problem == "" {
+      self.problem = "the selector `{self.css}` is wrong at byte {self.i + 1}: {what}"
+    }
+    self.i = self.s.len()
+  }
+
+  // Spaces and `/* comments */`; `yes` when there were any.
+  var fn spaces(self) {
+    let start = self.i
+    while true {
+      if self.i < self.s.len() and is_space(self.at(0)) {
+        self.i++
+      } else if self.at(0) == 47 and self.at(1) == 42 {
+        self.i += 2
+        while self.i < self.s.len() and not (self.at(0) == 42 and self.at(1) == 47) {
+          self.i++
+        }
+        self.i = self.i + 2 < self.s.len() ? self.i + 2 : self.s.len()
+      } else {
+        self.yes = self.i > start
+        return
+      }
+    }
+  }
+
+  fn starts_name(self) -> Bool {
+    let b = self.at(0)
+    let after = b == 45 ? self.at(1) : b
+    is_letter(after) or after == 95 or after >= 128 or after == 92 or (b == 45 and after == 45)
+  }
+
+  // After a `\`, a letter as it is, or its number in hexadecimal: added to `got`.
+  var fn escaped(self) {
+    self.i++
+    if self.i >= self.s.len() or self.at(0) == 10 {
+      self.wrong("a letter was expected after `\\`")
+      return
+    }
+    var number = 0
+    var digits = 0
+    while digits < 6 and hex(self.at(0)) >= 0 {
+      number = number * 16 + hex(self.at(0))
+      digits++
+      self.i++
+    }
+    if digits == 0 {
+      let start = self.i
+      self.i++
+      while self.i < self.s.len() and self.at(0) & 192 == 128 {
+        self.i++
+      }
+      self.got = self.got + self.css.slice(start, self.i)
+      return
+    }
+    if self.i < self.s.len() and is_space(self.at(0)) {
+      self.i++
+    }
+    self.got = self.got + letter(number)
+  }
+
+  // Into `got`, as the next ones.
+  var fn name(self, what: String) {
+    if not self.starts_name() {
+      self.wrong("{what} was expected")
+    }
+    self.name_rest()
+  }
+
+  // Letters, digits, `-`, `_` and what `\` wrote: all that a name can have.
+  var fn name_rest(self) {
+    self.got = ""
+    while true {
+      let start = self.i
+      while is_letter(self.at(0)) or is_digit(self.at(0)) or self.at(0) == 45 or self.at(0) == 95 or self.at(0) >= 128 {
+        self.i++
+      }
+      self.got = self.got + self.css.slice(start, self.i)
+      if self.at(0) != 92 {
+        return
+      }
+      self.escaped()
+    }
+  }
+
+  var fn quoted(self) {
+    let quote = self.at(0)
+    self.i++
+    self.got = ""
+    while true {
+      let start = self.i
+      while self.i < self.s.len() and self.at(0) != quote and self.at(0) != 92 and self.at(0) != 10 {
+        self.i++
+      }
+      self.got = self.got + self.css.slice(start, self.i)
+      if self.at(0) == quote {
+        self.i++
+        return
+      }
+      if self.at(0) != 92 {
+        self.wrong("the text isn't closed")
+        return
+      }
+      if self.at(1) == 10 {
+        self.i += 2
+      } else {
+        self.escaped()
+      }
+    }
+  }
+
+  // A name or a text in quotes.
+  var fn value(self) {
+    if self.at(0) == 34 or self.at(0) == 39 {
+      self.quoted()
+    } else {
+      self.name("a name or a text in quotes")
+    }
+  }
+
+  // ` i` after a value: capitals or not (`yes`). ` s`: exactly, as without it.
+  var fn flag(self) {
+    self.spaces()
+    let b = self.at(0) < 0 ? 0 : lower(self.at(0))
+    if b == 105 or b == 115 {
+      self.i++
+      self.spaces()
+    }
+    self.yes = b == 105
+  }
+
+  var fn close(self, sign: Int, what: String) {
+    self.spaces()
+    if self.at(0) != sign {
+      self.wrong("{what} was expected")
+    }
+    self.i++
+  }
+
+  // 1 or -1 for a sign, 0 for none.
+  var fn sign(self) {
+    let b = self.at(0)
+    self.number = b == 45 ? -1 : (b == 43 ? 1 : 0)
+    self.i += b == 45 or b == 43 ? 1 : 0
+  }
+
+  // -1 for none.
+  var fn digits(self) {
+    self.number = is_digit(self.at(0)) ? 0 : -1
+    while is_digit(self.at(0)) {
+      if self.number < 1_000_000_000 {
+        self.number = self.number * 10 + self.at(0) - 48
+      }
+      self.i++
+    }
+  }
+}
+
+// The letter with this number, or U+FFFD.
+private fn letter(number: Int) -> String {
+  let fine = number > 0 and number <= 1114111 and (number < 55296 or number > 57343)
+  var out: List[Byte] = []
+  var bytes = utf8(fine ? number : 65533)
+  while bytes != 0 {
+    out.push(bytes & 255)
+    bytes = bytes >> 8
+  }
+  out.to_bytes().to_string() ?? ""
+}

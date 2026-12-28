@@ -55,7 +55,16 @@ http-equiv alt width height lang dir action method placeholder disabled checked 
 target onclick style title media sizes srcset loading tabindex aria-label aria-hidden data-id
 property integrity crossorigin async defer colspan rowspan align maxlength required readonly
 autocomplete viewbox fill stroke stroke-width d x y cx cy r points transform xmlns itemprop itemtype
-itemscope datetime open hidden multiple""".split()
+itemscope datetime open hidden multiple hreflang char charoff scope headers start usemap ismap shape
+coords low high optimum min max step pattern autofocus controls autoplay loop muted poster preload
+kind srclang default reversed nowrap valign bgcolor border cellpadding cellspacing background
+longdesc ping download referrerpolicy sandbox allow allowfullscreen decoding fetchpriority rev axis
+compact noshade hspace vspace inputmode enterkeyhint minlength accept accept-charset enctype
+novalidate formaction formmethod formtarget formenctype list srcdoc spellcheck translate
+contenteditable draggable popover inert itemid itemref nonce is dirname cols rows wrap codebase
+classid archive lowsrc dynsrc manifest profile icon playsinline aria-labelledby aria-describedby
+aria-current aria-expanded aria-controls aria-owns aria-live accesskey clear rules frame rowgroup
+imagesrcset imagesizes""".split()
 
 NAMESPACED = {
     "xlink:actuate": 1, "xlink:arcrole": 1, "xlink:href": 1, "xlink:role": 1, "xlink:show": 1,

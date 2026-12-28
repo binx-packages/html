@@ -1,0 +1,165 @@
+/*
+  cleaning/lists.bx: the names that cleaning knows: what people write with, what
+  can never stay, and what holds an address or an id. An inner part of the html
+  package: use `import html`.
+*/
+
+// ================================================================ the usual lists
+
+// What people write with: words, lists, tables, links and images.
+let WRITING = {
+  "a": ["href", "hreflang"],
+  "abbr": [],
+  "acronym": [],
+  "address": [],
+  "area": [],
+  "article": [],
+  "aside": [],
+  "b": [],
+  "bdi": [],
+  "bdo": [],
+  "blockquote": ["cite"],
+  "br": [],
+  "caption": [],
+  "center": [],
+  "cite": [],
+  "code": [],
+  "col": ["align", "char", "charoff", "span"],
+  "colgroup": ["align", "char", "charoff", "span"],
+  "data": ["value"],
+  "dd": [],
+  "del": ["cite", "datetime"],
+  "details": ["open"],
+  "dfn": [],
+  "div": [],
+  "dl": [],
+  "dt": [],
+  "em": [],
+  "figcaption": [],
+  "figure": [],
+  "footer": [],
+  "h1": [],
+  "h2": [],
+  "h3": [],
+  "h4": [],
+  "h5": [],
+  "h6": [],
+  "header": [],
+  "hgroup": [],
+  "hr": ["align", "size", "width"],
+  "i": [],
+  "img": ["align", "alt", "height", "loading", "src", "width"],
+  "ins": ["cite", "datetime"],
+  "kbd": [],
+  "li": ["value"],
+  "map": [],
+  "mark": [],
+  "nav": [],
+  "ol": ["reversed", "start", "type"],
+  "p": [],
+  "pre": [],
+  "q": ["cite"],
+  "rp": [],
+  "rt": [],
+  "rtc": [],
+  "ruby": [],
+  "s": [],
+  "samp": [],
+  "section": [],
+  "small": [],
+  "span": [],
+  "strike": [],
+  "strong": [],
+  "sub": [],
+  "summary": [],
+  "sup": [],
+  "table": ["align", "summary"],
+  "tbody": ["align", "char", "charoff"],
+  "td": ["align", "char", "charoff", "colspan", "headers", "rowspan"],
+  "tfoot": ["align", "char", "charoff"],
+  "th": ["align", "char", "charoff", "colspan", "headers", "rowspan", "scope"],
+  "thead": ["align", "char", "charoff"],
+  "time": ["datetime"],
+  "tr": ["align", "char", "charoff"],
+  "tt": [],
+  "u": [],
+  "ul": [],
+  "var": [],
+  "wbr": []
+}
+
+// ---- never, whoever asks
+
+// What's in these isn't HTML, or is read by other rules than the rest: with one
+// of them in the result, a browser could see something else than the cleaner.
+let NEVER_ELEMENTS = [
+  "script",
+  "style",
+  "noscript",
+  "noembed",
+  "noframes",
+  "xmp",
+  "plaintext",
+  "listing",
+  "template",
+  "title",
+  "textarea",
+  "select",
+  "svg",
+  "math",
+  "html",
+  "head",
+  "body",
+  "base",
+  "link",
+  "meta",
+  "object",
+  "embed",
+  "applet",
+  "frame",
+  "frameset",
+  "param",
+  "portal",
+  "fencedframe",
+  "selectedcontent",
+]
+
+let NEVER_ATTRIBUTES = [
+  "srcdoc",
+  "ping",
+  "archive",
+  "codebase",
+  "classid",
+  "manifest",
+  "xmlns",
+  "is",
+  "nonce",
+  "http-equiv",
+  "formaction",
+  "action",
+]
+
+// ---- attributes that hold an address, whatever element they're on
+
+let ADDRESSES = [
+  "href",
+  "src",
+  "cite",
+  "background",
+  "poster",
+  "longdesc",
+  "usemap",
+  "data",
+  "profile",
+  "icon",
+  "lowsrc",
+  "dynsrc",
+  "xlink:href",
+  "itemid",
+  "itemtype",
+]
+
+// ---- attributes that name an id of the page
+
+let ONE_ID = ["id", "name", "for", "list", "itemid"]
+let MANY_IDS = ["headers", "aria-labelledby", "aria-describedby", "aria-controls", "aria-owns", "itemref"]

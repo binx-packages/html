@@ -1,0 +1,110 @@
+/*
+  cleaning/styles.bx: what is left of a `style` attribute. An inner part of the
+  html package: use `import html`.
+*/
+
+// What may have parentheses in a value. Not `url(...)`, which fetches, nor
+// `var(...)`, which says what the page around says.
+let FUNCTIONS = [
+  "rgb",
+  "rgba",
+  "hsl",
+  "hsla",
+  "hwb",
+  "lab",
+  "lch",
+  "oklab",
+  "oklch",
+  "calc",
+  "min",
+  "max",
+  "clamp",
+]
+
+/*
+  The declarations whose property is one of these, `color: red; margin: 0`, and
+  "" when none is left. A `\` or a comment can hide a word from whoever looks
+  for it, so a value with one of them goes.
+*/
+fn styles_left(style: String, allowed: List[String]) -> String {
+  var out: List[String] = []
+  if style.contains("\\") or style.contains("/*") {
+    return ""
+  }
+  for part in declarations(style) {
+    let colon = part.find(":") ?? -1
+    if colon > 0 {
+      let property = part.slice(0, colon).trim().lower()
+      let value = part.slice(colon + 1, part.len()).trim()
+      if allowed.contains(property) and is_plain(value) {
+        out.push("{property}: {value}")
+      }
+    }
+  }
+  out.join("; ")
+}
+
+// Between the `;` that aren't in quotes or parentheses.
+private fn declarations(style: String) -> List[String] {
+  var out: List[String] = []
+  var start = 0
+  var quote = 0
+  var deep = 0
+  for i in 0..style.len() {
+    let b = style.byte(i)
+    if quote != 0 {
+      quote = b == quote ? 0 : quote
+    } else if b == 34 or b == 39 {
+      quote = b
+    } else if b == 40 {
+      deep++
+    } else if b == 41 {
+      deep -= 1
+    } else if b == 59 and deep <= 0 {
+      out.push(style.slice(start, i))
+      start = i + 1
+    }
+  }
+  out.push(style.slice(start, style.len()))
+  out
+}
+
+// Letters, numbers, colors, sizes, fonts between quotes, and a few functions.
+private fn is_plain(value: String) -> Bool {
+  var word = 0               // where the word before this starts
+  var quote = 0
+  var deep = 0
+  for i in 0..value.len() {
+    let b = value.byte(i)
+    let letter = (b >= 97 and b <= 122) or (b >= 65 and b <= 90) or (b >= 48 and b <= 57) or b == 45 or b >= 128
+    if quote != 0 {
+      if b == quote {
+        quote = 0
+        word = i + 1
+      } else if not (letter or b == 32) {
+        return false
+      }
+    } else if letter {
+      continue
+    } else {
+      if b == 34 or b == 39 {
+        quote = b
+      } else if b == 40 {
+        // In calc(), a parenthesis alone is one of the sum's.
+        if i > word ? not FUNCTIONS.contains(value.slice(word, i).lower()) : deep == 0 {
+          return false
+        }
+        deep++
+      } else if b == 41 {
+        deep -= 1
+        if deep < 0 {
+          return false
+        }
+      } else if not " #%.,+*/!".contains(value.slice(i, i + 1)) {
+        return false
+      }
+      word = i + 1
+    }
+  }
+  quote == 0 and deep == 0 and value != ""
+}

@@ -1,0 +1,92 @@
+/*
+  document/tokens.bx: the tags and texts of a page one after the other, without
+  a tree, and texts with letters for `<` and `&`. An inner part of the html
+  package: use `import html`.
+*/
+
+import document.document.{Options}
+import document.node.{Attribute, Kind, Node, as_text}
+import reading.building
+import reading.letters
+import tree.arena
+import tree.page.{Page, read}
+
+type Token {
+  // `Element` for a tag; `ends` for one like `</p>`.
+  kind: Kind
+  ends: Bool
+
+  // The name in small letters of a tag, a doctype or an instruction.
+  name: String
+
+  // What a text, a comment or an instruction says.
+  text: String
+
+  attrs: List[Attribute]
+
+  // `<br/>`
+  closes_itself: Bool
+}
+
+/*
+  The tags and texts of a page as they're written: nothing is added, and nothing
+  goes to its right place. For a page with a million tags where the tree isn't
+  needed.
+*/
+fn tokens(text: String) -> List[Token] {
+  let page = in_pieces(text)
+  var out: List[Token] = []
+  var id = page.nodes[arena.FIRST]
+  while id != 0 {
+    out.push(token(page, id))
+    id = page.nodes[id + arena.NEXT]
+  }
+  out
+}
+
+private fn in_pieces(text: String) -> Page {
+  var set = Options().settings()
+  set[building.ONLY_TOKENS] = 2
+  read(text, set)
+}
+
+private fn token(page: Page, id: Int) -> Token {
+  let node = Node(page, id)
+  let what = page.nodes[id]
+  Token(node.kind(), what & arena.ENDS != 0, node.name(), node.is_element() ? "" : node.text(), node.attrs(), what & arena.CLOSES != 0)
+}
+
+// Has a text any tag, comment or doctype, or is it only words? `a < b` is words.
+fn has_tags(text: String) -> Bool {
+  let page = in_pieces(text)
+  var id = page.nodes[arena.FIRST]
+  while id != 0 {
+    if page.nodes[id] & arena.KIND != arena.TEXT {
+      return true
+    }
+    id = page.nodes[id + arena.NEXT]
+  }
+  false
+}
+
+// ================================================================ letters
+
+// A text as HTML that shows it: `&`, `<`, `>`, `"` and `'` become `&amp;`,
+// `&lt;`... It's the same as `http.escape`.
+@trusted(html)
+fn escape(text: String) -> String {
+  as_text(letters.escaped(text.to_bytes(), false))
+}
+
+// The same for the value of an attribute that may have no quotes around it:
+// spaces, `/`, `=` and backquotes become numbers too.
+@trusted(html)
+fn escape_unquoted(text: String) -> String {
+  as_text(letters.escaped(text.to_bytes(), true))
+}
+
+// The other way: `&eacute;`, `&#233;` and the others become letters. What comes
+// out isn't HTML.
+fn unescape(text: String) -> String {
+  as_text(letters.unescaped(text.to_bytes()))
+}

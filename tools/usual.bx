@@ -1,0 +1,42 @@
+/*
+  tools/usual.bx: writes cleaning/usual.bx, the numbers of the rules that
+  `html.clean` and `html.strip` use, so that they needn't be made for each text.
+  From the package's folder, after a change of the rules or of the names:
+
+    binx run tools/usual.bx > /tmp/usual.bx && mv /tmp/usual.bx cleaning/usual.bx
+*/
+
+import cleaning.rules.{Rules, no_tags}
+import cleaning.table.{Maker}
+
+fn list(name: String, numbers: List[Int]) {
+  print("let {name} = [")
+  var line = " "
+  for number in numbers {
+    if line.len() + "{number}".len() > 96 {
+      print(line)
+      line = " "
+    }
+    line = "{line} {number},"
+  }
+  print("{line}\n]\n")
+}
+
+fn main() {
+  print("""
+    /*
+      cleaning/usual.bx: the rules of `html.clean` and `html.strip` as numbers.
+      Written by tools/usual.bx: change cleaning/rules.bx, not this.
+    */
+
+    """)
+  var usual = Maker(Rules(), [])
+  usual.make()
+  list("RULES", usual.table)
+  print("let WORDS = \"{usual.words.to_bytes().to_string() ?? ""}\"\n")
+  var text = Maker(no_tags(), [])
+  text.make()
+  list("TEXT_RULES", text.table)
+  print("let TEXT_WORDS = \"{text.words.to_bytes().to_string() ?? ""}\"")
+  assert_eq(usual.names.len() + text.names.len(), 0)
+}

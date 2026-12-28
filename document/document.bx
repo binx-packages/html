@@ -35,6 +35,9 @@ type Options {
   // again in all: a page of a kilobyte could ask for millions.
   max_reopened: Int = 100_000
 
+  // What the server says that a page is written in, for `parse_bytes`: "utf-8".
+  charset: String = ""
+
   fn settings(self) -> List[Int] {
     var set = List.filled(building.SETTINGS, 0)
     set[building.WITH_SCRIPTS] = self.scripts ? 1 : 0

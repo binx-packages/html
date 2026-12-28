@@ -1,0 +1,500 @@
+/*
+  cleaning/sweep.bx: goes through a page once and makes another with only what
+  the rules allow. An inner part of the html package: use `import html`.
+
+  Nothing goes over by itself: a node or an attribute that no rule names isn't
+  there afterwards. The new page points to the same texts as the old one.
+*/
+
+import names.known
+import reading.scanning.{is_digit, is_letter, lower}
+import tree.arena.{
+  COMMENT,
+  COUNT,
+  COUNT_AT,
+  DATA,
+  ELEMENT,
+  FIRST,
+  KIND,
+  LAST,
+  NAME_AT,
+  NEXT,
+  PAGE,
+  PARENT,
+  PLACE,
+  SPACE,
+  TEXT,
+  WIDTH,
+  end,
+  from,
+}
+
+// ================================================================ the rules, as numbers
+
+// The rules start with these. Places are in the rules themselves, and refs in
+// the rules' own words.
+let ELEMENTS = 0         // for each name: a verdict, where its attributes are, how many
+let EVERYWHERE = 1       // for each name: a verdict as an attribute of any element
+let SCHEMES = 2          // how many, then two numbers of letters for each
+let IMAGE_SCHEMES = 3
+let RELATIVE = 4         // 1: addresses without a scheme may stay
+let REL = 5              // a ref: what every link gets; or MISSING
+let AWAY_REL = 6         // the same for links to another site
+let AWAY_TARGET = 7
+let COMMENTS = 8         // 1: they stay
+let BLANK = 9            // a ref: a space where a tag was; or MISSING
+let DATA_IMAGES = 10     // 1: src="data:image/png;base64,..." may stay
+let NAMES = 11           // how many names the rules know
+let SETTINGS = 12
+
+// ---- what becomes of an element
+
+let UNWRAP = 0           // its tags go, what's in it stays
+let STAYS = 1
+let DROP = 2             // it goes with all that's in it
+let HOLLOW = 3           // it stays, and what's in it goes: an <iframe>
+
+// ---- what becomes of an attribute
+
+let NO = 0
+let YES = 1
+let ADDRESS = 2          // if its scheme is allowed
+let ADDRESSES = 3        // `srcset`
+let PICTURE = 4          // an address of an image
+let GIVEN = 5            // the rules say what it is
+let VERDICT = 7
+
+// The program has a look: `cleaning/rules.bx` does what numbers can't.
+let LATER = 8
+
+// Three numbers for an element, and for each of its attributes: the name, the
+// verdict, and the ref of what is GIVEN.
+let ROW = 3
+
+// ---- names that HTML doesn't know, for this page
+
+// The rules' number for each << 2, and what the starts of names allow.
+let AS_ELEMENT = 1
+let AS_ATTRIBUTE = 2
+
+// ================================================================ addresses
+
+// What an address is.
+let REFUSED = 0
+let NEAR = 1             // of the same site, or of no site: mailto:
+let AWAY = 2             // of another site
+
+/*
+  What a browser does with an address before it looks at the scheme: spaces and
+  control characters at the start go, and so do tabs and ends of line anywhere.
+  A scheme with one of those in it, `java&#10;script:`, is never a mistake.
+
+  With `kind` = PICTURE the rules for images count.
+*/
+fn address(s: Bytes, more: List[Byte], ref: Int, rules: List[Int], kind: Int) -> Int {
+  judged(s, more, from(ref), end(ref), ref & 1 | kind << 1, rules)
+}
+
+@inline
+private fn at(s: Bytes, more: List[Byte], i: Int, in_more: Int) -> Int {
+  if in_more == 1 {
+    more[i]
+  } else {
+    s.byte(i)
+  }
+}
+
+private fn judged(s: Bytes, more: List[Byte], start: Int, stop: Int, how: Int, rules: List[Int]) -> Int {
+  let in_more = how & 1
+  var i = start
+  while i < stop and at(s, more, i, in_more) <= 32 {
+    i++
+  }
+
+  // ---- its scheme, as two numbers of at most 8 letters
+  var low = 0
+  var high = 0
+  var size = 0
+  var odd = false            // it can't be a scheme
+  var slashes = 0            // how many are at the start
+  var others = false
+  while i < stop {
+    let b = at(s, more, i, in_more)
+    i++
+    if b == 9 or b == 10 or b == 13 {
+      odd = true
+      continue
+    }
+    if b == 47 or b == 92 {
+      if size > 0 or others {
+        break
+      }
+      slashes++
+      if slashes == 2 {
+        break
+      }
+      continue
+    }
+    if b == 35 or b == 63 or slashes > 0 {
+      break
+    }
+    if b == 58 {
+      if odd or size == 0 or size > 16 {
+        return REFUSED
+      }
+      return with_scheme(s, more, i, stop, how, rules, low, high)
+    }
+    let c = lower(b)
+    let first = size == 0 and not others
+    if is_letter(b) or (not first and (is_digit(b) or b == 43 or b == 45 or b == 46)) {
+      if size < 8 {
+        low = low << 8 | c
+      } else if size < 16 {
+        high = high << 8 | c
+      }
+      size++
+    } else {
+      odd = true
+      others = true
+    }
+  }
+  if rules[RELATIVE] == 0 {
+    return REFUSED
+  }
+  slashes == 2 ? AWAY : NEAR
+}
+
+private fn with_scheme(
+  s: Bytes,
+  more: List[Byte],
+  after: Int,
+  stop: Int,
+  how: Int,
+  rules: List[Int],
+  low: Int,
+  high: Int,
+) -> Int {
+  let picture = how >> 1 == PICTURE
+  // "data"
+  if picture and low == 1684108385 and high == 0 {
+    return rules[DATA_IMAGES] == 1 and is_image(s, more, after, stop, how & 1) ? NEAR : REFUSED
+  }
+  let list = rules[picture ? IMAGE_SCHEMES : SCHEMES]
+  for k in 0..rules[list] {
+    if rules[list + 1 + 2 * k] == low and rules[list + 2 + 2 * k] == high {
+      // "http" and "https"
+      return high == 0 and (low == 1752462448 or low == 448630386803) ? AWAY : NEAR
+    }
+  }
+  REFUSED
+}
+
+// image/png;base64,... with nothing else in it. An SVG image isn't one of them.
+private fn is_image(s: Bytes, more: List[Byte], start: Int, stop: Int, in_more: Int) -> Bool {
+  var comma = start
+  while comma < stop and comma < start + 24 and at(s, more, comma, in_more) != 44 {
+    comma++
+  }
+  if comma >= stop or at(s, more, comma, in_more) != 44 {
+    return false
+  }
+  let kind = "png;base64,gif;base64,jpeg;base64,webp;base64,avif;base64,"
+  let size = comma - start - 6
+  var ok = false
+  var first = 0
+  while first < kind.len() {
+    var next = first
+    while kind.byte(next) != 44 {
+      next++
+    }
+    if next - first == size {
+      var same = true
+      for k in 0..size {
+        same = same and lower(at(s, more, start + 6 + k, in_more)) == kind.byte(first + k)
+      }
+      ok = ok or same
+    }
+    first = next + 1
+  }
+  let image = "image/"
+  for k in 0..6 {
+    ok = ok and start + k < stop and lower(at(s, more, start + k, in_more)) == image.byte(k)
+  }
+  if not ok {
+    return false
+  }
+  for i in comma + 1..stop {
+    let b = at(s, more, i, in_more)
+    if not (is_letter(b) or is_digit(b) or b == 43 or b == 47 or b == 61) {
+      return false
+    }
+  }
+  true
+}
+
+// `srcset`: addresses with a size after each, and commas between. Whatever has
+// a space or a comma around it is looked at as if it were an address.
+fn addresses(s: Bytes, more: List[Byte], ref: Int, rules: List[Int]) -> Int {
+  let in_more = ref & 1
+  let stop = end(ref)
+  var start = from(ref)
+  for i in from(ref)..stop + 1 {
+    let b = i < stop ? at(s, more, i, in_more) : 32
+    if b <= 32 or b == 44 {
+      if i > start and judged(s, more, start, i, in_more | PICTURE << 1, rules) == REFUSED {
+        return REFUSED
+      }
+      start = i + 1
+    }
+  }
+  NEAR
+}
+
+// ================================================================ the sweep
+
+// A part of a table means nothing in another place than its own.
+@inline
+private fn has_its_place(name: Int, parent: Int) -> Bool {
+  if name == known.TD or name == known.TH {
+    parent == known.TR
+  } else if name == known.TR {
+    parent == known.TBODY or parent == known.THEAD or parent == known.TFOOT
+  } else if name == known.COL {
+    parent == known.COLGROUP
+  } else if name == known.TBODY or name == known.THEAD or name == known.TFOOT or name == known.CAPTION {
+    parent == known.TABLE
+  } else {
+    name != known.COLGROUP or parent == known.TABLE
+  }
+}
+
+// Does it start a line of its own? A <b> doesn't, and has words beside it.
+@inline
+private fn is_line(name: Int) -> Bool {
+  name == known.BR or (name < known.KNOWN and known.FLAGS[name] & known.IS_LINES != 0)
+}
+
+// Is a letter of a text a space? From its start, or -1 for the last one.
+private fn is_blank(s: Bytes, more: List[Byte], ref: Int, place: Int) -> Bool {
+  let i = place < 0 ? end(ref) - 1 : from(ref)
+  end(ref) == from(ref) or at(s, more, i, ref & 1) <= 32
+}
+
+private fn ends_blank(s: Bytes, more: List[Byte], out: List[Int], node: Int) -> Bool {
+  out[node] & KIND == TEXT and is_blank(s, more, out[node + DATA], -1)
+}
+
+// The rules' words come after the page's: refs in the rules count from there.
+@inline
+private fn moved(ref: Int, base: Int) -> Int {
+  ref + (base << 31)
+}
+
+/*
+  The new page: what's in the node `root` of the old one, in its node 0. After
+  its nodes come two numbers for each attribute that the program has a look at,
+  the element and the place of the attribute's value, and then how many of
+  those there are.
+
+  `own` has the rules' numbers of the names that HTML doesn't know, and after
+  them the page's numbers of the rules' own names.
+*/
+fn sweep(
+  n: List[Int],
+  s: Bytes,
+  more: List[Byte],
+  own: List[Int],
+  rules: List[Int],
+  base: Int,
+  root: Int,
+) -> List[Int] {
+  var out: List[Int] = []
+  var later: List[Int] = []
+  // For each level of the old page, the new node that things go into.
+  var around = [0]
+  var deep = 0
+  let elements = rules[ELEMENTS]
+  let everywhere = rules[EVERYWHERE]
+  let count_own = own.len() - (rules[NAMES] - known.KNOWN)
+  out.push(PAGE)
+  while out.len() < WIDTH {
+    out.push(0)
+  }
+
+  var node = n[root + FIRST]
+  var blank = false          // a line's tag was here: a space instead
+  while node != 0 {
+    let what = n[node]
+    let kind = what & KIND
+    let into = around[deep]
+    var goes_in = false
+    var made = 0
+    var inner = into
+
+    if kind == TEXT or (kind == COMMENT and rules[COMMENTS] == 1) {
+      made = kind
+    } else if kind == ELEMENT {
+      // ---- the rule for its name
+      let number = what >> NAME_AT
+      var rule = number
+      var verdict = UNWRAP
+      if number >= known.KNOWN {
+        let mine = own[number - known.KNOWN]
+        rule = mine >> 2
+        verdict = mine & AS_ELEMENT
+      }
+      if rule != 0 and rules[elements + ROW * rule] != UNWRAP {
+        verdict = rules[elements + ROW * rule]
+      }
+      if what & SPACE != 0 {
+        // Drawings and formulas have rules of their own, and are where most
+        // tricks against cleaners live.
+        verdict = DROP
+      }
+      if verdict == STAYS and number <= known.TR and not has_its_place(number, into == 0 ? 0 : out[into] >> NAME_AT) {
+        verdict = UNWRAP
+      }
+      goes_in = verdict == UNWRAP or verdict == STAYS
+      blank = blank or (rules[BLANK] != -1 and verdict == UNWRAP and is_line(number))
+      if verdict == STAYS or verdict == HOLLOW {
+        made = ELEMENT
+      }
+    }
+
+    // ============================================================ a new node
+
+    if made != 0 {
+      // No space at the start, nor beside another.
+      let before = out[into + LAST]
+      let spaced = blank and before != 0 and not ends_blank(s, more, out, before) and (kind != TEXT or not is_blank(
+        s,
+        more,
+        n[node + DATA],
+        0,
+      ))
+      blank = false
+      for turn in (spaced ? 0 : 1)..2 {
+        let new = out.len()
+        let last = out[into + LAST]
+        while out.len() < new + WIDTH {
+          out.push(0)
+        }
+        out[new] = turn == 0 ? TEXT : (made == ELEMENT ? (what >> NAME_AT) << NAME_AT | ELEMENT : made)
+        out[new + PARENT] = into
+        out[new + 2] = last
+        out[new + DATA] = turn == 0 ? moved(rules[BLANK], base) : n[node + DATA]
+        out[new + PLACE] = turn == 0 ? -1 : n[node + PLACE]
+        if last == 0 {
+          out[into + FIRST] = new
+        } else {
+          out[last + NEXT] = new
+        }
+        out[into + LAST] = new
+        inner = made == ELEMENT ? new : into
+      }
+    }
+
+    // ============================================================ its attributes
+
+    if made == ELEMENT {
+      let new = inner
+      let number = what >> NAME_AT
+      let rule = number < known.KNOWN ? number : own[number - known.KNOWN] >> 2
+      let row = elements + ROW * rule
+      let entries = rules[row + 1]
+      let many = rule == 0 ? 0 : rules[row + 2]
+      let data = n[node + DATA]
+      let start = out.len()
+      var link = 0             // what its address is
+      for i in 0..data & COUNT {
+        let place = (data >> COUNT_AT) + 2 * i
+        let key = n[place] >> 2
+        let value = n[place + 1]
+        var name = key
+        var verdict = NO
+        if key >= known.KNOWN {
+          let mine = own[key - known.KNOWN]
+          name = mine >> 2
+          verdict = mine & AS_ATTRIBUTE != 0 ? YES : NO
+        }
+        if name != 0 {
+          if rules[everywhere + name] != NO {
+            verdict = rules[everywhere + name]
+          }
+          for e in 0..many {
+            if rules[entries + ROW * e] == name {
+              verdict = rules[entries + ROW * e + 1]
+            }
+          }
+        }
+        let first = verdict & VERDICT
+        if verdict & LATER == 0 {
+          var found = NEAR
+          if first == ADDRESS or first == PICTURE {
+            found = address(s, more, value, rules, first)
+            if key == known.HREF {
+              link = found
+            }
+          } else if first == ADDRESSES {
+            found = addresses(s, more, value, rules)
+          }
+          if first == NO or first == GIVEN or found == REFUSED {
+            continue
+          }
+        } else {
+          later.push(new)
+          later.push(out.len() + 1)
+        }
+        out.push(key << 2)
+        out.push(value)
+      }
+
+      // ---- those that the rules give
+      for e in 0..many {
+        if rules[entries + ROW * e + 1] & VERDICT == GIVEN {
+          let name = rules[entries + ROW * e]
+          out.push((name < known.KNOWN ? name : own[count_own + name - known.KNOWN]) << 2)
+          out.push(moved(rules[entries + ROW * e + 2], base))
+        }
+      }
+      if link != 0 {
+        let rel = link == AWAY ? rules[AWAY_REL] : rules[REL]
+        if rel != -1 {
+          out.push(known.REL << 2)
+          out.push(moved(rel, base))
+        }
+        if link == AWAY and rules[AWAY_TARGET] != -1 {
+          out.push(known.TARGET << 2)
+          out.push(moved(rules[AWAY_TARGET], base))
+        }
+      }
+      out[new + DATA] = start << COUNT_AT | (out.len() - start) / 2
+    }
+
+    // ============================================================ the next one
+
+    if goes_in and n[node + FIRST] != 0 {
+      deep++
+      if deep == around.len() {
+        around.push(0)
+      }
+      around[deep] = inner
+      node = n[node + FIRST]
+      continue
+    }
+    while node != root and n[node + NEXT] == 0 {
+      node = n[node + PARENT]
+      deep -= 1
+      if rules[BLANK] != -1 and node != root and around[deep] == around[deep + 1] {
+        blank = blank or is_line(n[node] >> NAME_AT)
+      }
+    }
+    node = node == root ? 0 : n[node + NEXT]
+  }
+
+  for k in 0..later.len() {
+    out.push(later[k])
+  }
+  out.push(later.len() / 2)
+  out
+}

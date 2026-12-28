@@ -1,7 +1,7 @@
 // Asks Rust's scraper (html5ever and Servo's selectors inside) the questions of
 // tests/data/search.txt, and tells where its answers are others than Go's. Then it
 // answers the questions that tools/go put in level4.txt:
-// cargo run --release -- ../../tests/data
+// cargo run --release --bin search -- ../../tests/data
 
 use scraper::{Html, Selector};
 use std::collections::HashMap;

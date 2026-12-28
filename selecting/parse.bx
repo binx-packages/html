@@ -7,8 +7,8 @@
   `:has-child(...)`, `[a!=b]`, `:input`.
 */
 
-import reading.references.{utf8}
-import reading.scanning.{is_digit, is_letter, is_space, lower}
+import reading.scanning.{is_letter}
+import selecting.letters.{Letters}
 import selecting.program.{
   AFTER,
   ALONE,
@@ -116,9 +116,7 @@ private type Part {
 }
 
 private type Parser {
-  css: String
-  s: Bytes
-  i: Int = 0
+  l: Letters
   nested: Int = 0
 
   out: Compiled = Compiled([], "".to_bytes(), [], [], [])
@@ -135,148 +133,14 @@ private type Parser {
 
   words: List[Byte] = []
 
-  problem: String = ""
-
-  // What the last step found, for the one that asked: a `var fn` gives nothing
-  // back.
-  got: String = ""
-  number: Int = 0
-  yes: Bool = false
+  // How strong the last one read is.
   weight: Weight = Weight(0, 0, 0)
-
-  // ================================================================ letters
-
-  private fn at(self, ahead: Int) -> Int {
-    self.i + ahead < self.s.len() ? self.s.byte(self.i + ahead) : -1
-  }
-
-  // Keeps the first thing that is wrong, and goes to the end: there every step
-  // stops.
-  private var fn wrong(self, what: String) {
-    if self.problem == "" {
-      self.problem = "the selector `{self.css}` is wrong at byte {self.i + 1}: {what}"
-    }
-    self.i = self.s.len()
-  }
-
-  // Spaces and `/* comments */`; `yes` when there were any.
-  private var fn spaces(self) {
-    let start = self.i
-    while true {
-      if self.i < self.s.len() and is_space(self.at(0)) {
-        self.i++
-      } else if self.at(0) == 47 and self.at(1) == 42 {
-        self.i += 2
-        while self.i < self.s.len() and not (self.at(0) == 42 and self.at(1) == 47) {
-          self.i++
-        }
-        self.i = self.i + 2 < self.s.len() ? self.i + 2 : self.s.len()
-      } else {
-        self.yes = self.i > start
-        return
-      }
-    }
-  }
-
-  private fn starts_name(self) -> Bool {
-    let b = self.at(0)
-    let after = b == 45 ? self.at(1) : b
-    is_letter(after) or after == 95 or after >= 128 or after == 92 or (b == 45 and after == 45)
-  }
-
-  // After a `\`, a letter as it is, or its number in hexadecimal: added to `got`.
-  private var fn escaped(self) {
-    self.i++
-    if self.i >= self.s.len() or self.at(0) == 10 {
-      self.wrong("a letter was expected after `\\`")
-      return
-    }
-    var number = 0
-    var digits = 0
-    while digits < 6 and hex(self.at(0)) >= 0 {
-      number = number * 16 + hex(self.at(0))
-      digits++
-      self.i++
-    }
-    if digits == 0 {
-      let start = self.i
-      self.i++
-      while self.i < self.s.len() and self.at(0) & 192 == 128 {
-        self.i++
-      }
-      self.got = self.got + self.css.slice(start, self.i)
-      return
-    }
-    if self.i < self.s.len() and is_space(self.at(0)) {
-      self.i++
-    }
-    self.got = self.got + letter(number)
-  }
-
-  // Into `got`, as the next ones.
-  private var fn name(self, what: String) {
-    if not self.starts_name() {
-      self.wrong("{what} was expected")
-    }
-    self.name_rest()
-  }
-
-  // Letters, digits, `-`, `_` and what `\` wrote: all that a name can have.
-  private var fn name_rest(self) {
-    self.got = ""
-    while true {
-      let start = self.i
-      while is_letter(self.at(0)) or is_digit(self.at(0)) or self.at(0) == 45 or self.at(0) == 95 or self.at(0) >= 128 {
-        self.i++
-      }
-      self.got = self.got + self.css.slice(start, self.i)
-      if self.at(0) != 92 {
-        return
-      }
-      self.escaped()
-    }
-  }
-
-  private var fn quoted(self) {
-    let quote = self.at(0)
-    self.i++
-    self.got = ""
-    while true {
-      let start = self.i
-      while self.i < self.s.len() and self.at(0) != quote and self.at(0) != 92 and self.at(0) != 10 {
-        self.i++
-      }
-      self.got = self.got + self.css.slice(start, self.i)
-      if self.at(0) == quote {
-        self.i++
-        return
-      }
-      if self.at(0) != 92 {
-        self.wrong("the text isn't closed")
-        return
-      }
-      if self.at(1) == 10 {
-        self.i += 2
-      } else {
-        self.escaped()
-      }
-    }
-  }
-
-  // A name or a text in quotes.
-  private var fn value(self) {
-    if self.at(0) == 34 or self.at(0) == 39 {
-      self.quoted()
-    } else {
-      self.name("a name or a text in quotes")
-    }
-  }
 
   // Keeps `got` among the words; `number` says where.
   private var fn word(self) {
     let start = self.words.len()
-    self.words.append(self.got.to_bytes())
-    self.number = ref(start, self.words.len(), 0)
+    self.words.append(self.l.got.to_bytes())
+    self.l.number = ref(start, self.words.len(), 0)
   }
 
   // ================================================================ tests
@@ -296,12 +160,12 @@ private type Parser {
   // One more part: its number in `number`.
   private var fn part(self, part: Part) {
     if self.parts.len() == self.had + MOST_PARTS {
-      self.wrong("it has more than {MOST_PARTS} parts")
-      self.number = 0
+      self.l.wrong("it has more than {MOST_PARTS} parts")
+      self.l.number = 0
       return
     }
     self.parts.push(part)
-    self.number = self.parts.len() - 1
+    self.l.number = self.parts.len() - 1
   }
 
   // The stage from which what the parts in `bits` say is known.
@@ -326,16 +190,16 @@ private type Parser {
 
   // `[name]`, `[name=value]` and the others; after the `[`.
   private var fn attribute(self) {
-    self.spaces()
-    self.name("an attribute's name")
-    let name = self.got
-    self.spaces()
+    self.l.spaces()
+    self.l.name("an attribute's name")
+    let name = self.l.got
+    self.l.spaces()
     self.now.weight.classes += 1
     var op = HAS_ATTR
-    let sign = self.at(0)
+    let sign = self.l.at(0)
     if sign == 61 {
       op = EQUALS
-    } else if self.at(1) == 61 {
+    } else if self.l.at(1) == 61 {
       op = match sign {
         126 -> WORD
         124 -> DASH
@@ -347,112 +211,75 @@ private type Parser {
       }
     }
     if op == HAS_ATTR {
-      self.close(93, "`]`, `=`, `~=`, `|=`, `^=`, `$=`, `*=` or `!=`")
+      self.l.close(93, "`]`, `=`, `~=`, `|=`, `^=`, `$=`, `*=` or `!=`")
       self.test(HAS_ATTR, 0, 0)
     } else {
-      self.i += op == EQUALS ? 1 : 2
-      self.spaces()
-      self.value()
+      self.l.i += op == EQUALS ? 1 : 2
+      self.l.spaces()
+      self.l.value()
       self.word()
-      self.flag()
-      self.test(op | (self.yes ? ANY_CASE : 0), 0, self.number)
-      self.close(93, "`]`")
+      self.l.flag()
+      self.test(op | (self.l.yes ? ANY_CASE : 0), 0, self.l.number)
+      self.l.close(93, "`]`")
     }
     self.named(2, 0, name.lower())
     self.named(2, 1, name)
   }
 
-  // ` i` after a value: capitals or not (`yes`). ` s`: exactly, as without it.
-  private var fn flag(self) {
-    self.spaces()
-    let b = self.at(0) < 0 ? 0 : lower(self.at(0))
-    if b == 105 or b == 115 {
-      self.i++
-      self.spaces()
-    }
-    self.yes = b == 105
-  }
-
-  private var fn close(self, sign: Int, what: String) {
-    self.spaces()
-    if self.at(0) != sign {
-      self.wrong("{what} was expected")
-    }
-    self.i++
-  }
-
   // `2n+1`, `-n+3`, `odd`, `even`, `4`.
   private var fn steps(self, op: Int, needs: Int) {
     self.needs = self.needs | needs
-    self.spaces()
+    self.l.spaces()
     var a = 0
     var b = 0
-    let start = self.i
-    while is_letter(self.at(0)) {
-      self.i++
+    let start = self.l.i
+    while is_letter(self.l.at(0)) {
+      self.l.i++
     }
-    let text = self.css.slice(start, self.i).lower()
+    let text = self.l.css.slice(start, self.l.i).lower()
     if text == "odd" or text == "even" {
       a = 2
       b = text == "odd" ? 1 : 0
     } else {
-      self.i = start
-      self.sign()
-      let sign = self.number == 0 ? 1 : self.number
-      self.digits()
-      if self.at(0) == 110 or self.at(0) == 78 {
-        self.i++
-        a = sign * (self.number < 0 ? 1 : self.number)
-        self.spaces()
-        self.sign()
-        let next = self.number
+      self.l.i = start
+      self.l.sign()
+      let sign = self.l.number == 0 ? 1 : self.l.number
+      self.l.digits()
+      if self.l.at(0) == 110 or self.l.at(0) == 78 {
+        self.l.i++
+        a = sign * (self.l.number < 0 ? 1 : self.l.number)
+        self.l.spaces()
+        self.l.sign()
+        let next = self.l.number
         if next != 0 {
-          self.spaces()
-          self.digits()
-          b = next * self.number
+          self.l.spaces()
+          self.l.digits()
+          b = next * self.l.number
         }
       } else {
-        b = sign * self.number
+        b = sign * self.l.number
       }
-      if self.number < 0 {
-        self.wrong("a number, `2n+1`, `odd` or `even` was expected")
+      if self.l.number < 0 {
+        self.l.wrong("a number, `2n+1`, `odd` or `even` was expected")
       }
     }
-    self.close(41, "`)`")
+    self.l.close(41, "`)`")
     self.test(op, a, b)
-  }
-
-  // 1 or -1 for a sign, 0 for none.
-  private var fn sign(self) {
-    let b = self.at(0)
-    self.number = b == 45 ? -1 : (b == 43 ? 1 : 0)
-    self.i += b == 45 or b == 43 ? 1 : 0
-  }
-
-  // -1 for none.
-  private var fn digits(self) {
-    self.number = is_digit(self.at(0)) ? 0 : -1
-    while is_digit(self.at(0)) {
-      if self.number < 1_000_000_000 {
-        self.number = self.number * 10 + self.at(0) - 48
-      }
-      self.i++
-    }
   }
 
   // ================================================================ `:name` and `:name(...)`
 
   private var fn state(self) {
-    self.i++
-    if self.at(0) == 58 {
-      self.wrong("`::` names what a browser draws, which isn't in the page")
+    self.l.i++
+    if self.l.at(0) == 58 {
+      self.l.wrong("`::` names what a browser draws, which isn't in the page")
       return
     }
-    self.name("a name")
-    let name = self.got.lower()
+    self.l.name("a name")
+    let name = self.l.got.lower()
     self.now.weight.classes += 1
-    if self.at(0) == 40 {
-      self.i++
+    if self.l.at(0) == 40 {
+      self.l.i++
       self.asks(name)
       return
     }
@@ -478,7 +305,7 @@ private type Parser {
       "link", "any-link" -> self.test(LINK, 0, 0)
       "input" -> self.test(INPUT, 0, 0)
       "visited", "hover", "active", "focus", "focus-within", "focus-visible", "target" -> self.test(NEVER, 0, 0)
-      _ -> self.wrong("`:{name}` isn't one that html knows")
+      _ -> self.l.wrong("`:{name}` isn't one that html knows")
     }
   }
 
@@ -503,21 +330,21 @@ private type Parser {
       "has-child", "haschild" -> self.has(CHILD)
       "contains", "contains-own", "containsown" -> self.text(name == "contains")
       "lang" -> self.lang()
-      _ -> self.wrong("`:{name}(...)` isn't one that html knows")
+      _ -> self.l.wrong("`:{name}(...)` isn't one that html knows")
     }
   }
 
   private var fn text(self, whole: Bool) {
-    self.spaces()
-    self.value()
+    self.l.spaces()
+    self.l.value()
     self.word()
-    self.flag()
-    self.close(41, "`)`")
-    let word = self.number | (self.yes ? 1 : 0)
+    self.l.flag()
+    self.l.close(41, "`)`")
+    let word = self.l.number | (self.l.yes ? 1 : 0)
     if whole {
       self.needs = self.needs | WHOLE
       self.part(Part(kind: HOLDS_TEXT, stage: NO_STAGE, other: word))
-      self.asks_for(ANY, 1 << self.number)
+      self.asks_for(ANY, 1 << self.l.number)
     } else {
       self.test(OWN_TEXT, word, 0)
     }
@@ -527,18 +354,18 @@ private type Parser {
     self.needs = self.needs | LANG
     var bits = 0
     while true {
-      self.spaces()
-      self.value()
+      self.l.spaces()
+      self.l.value()
       self.word()
-      self.part(Part(tests: [IN_LANG, self.number, 0]))
-      bits = bits | 1 << self.number
-      self.spaces()
-      if self.at(0) != 44 {
+      self.part(Part(tests: [IN_LANG, self.l.number, 0]))
+      bits = bits | 1 << self.l.number
+      self.l.spaces()
+      if self.l.at(0) != 44 {
         break
       }
-      self.i++
+      self.l.i++
     }
-    self.close(41, "`,` or `)`")
+    self.l.close(41, "`,` or `)`")
     self.asks_for(ANY, bits)
   }
 
@@ -550,14 +377,14 @@ private type Parser {
     var weight = Weight(0, 0, 0)
     while true {
       self.chain(PLAIN)
-      bits = bits | 1 << self.number
+      bits = bits | 1 << self.l.number
       weight = heavier(weight, self.weight)
-      if self.at(0) != 44 {
+      if self.l.at(0) != 44 {
         break
       }
-      self.i++
+      self.l.i++
     }
-    self.close(41, "`,` or `)`")
+    self.l.close(41, "`,` or `)`")
     self.nested--
     self.now = outer
     self.now.weight.classes -= 1
@@ -575,22 +402,22 @@ private type Parser {
     var bits = 0
     var weight = Weight(0, 0, 0)
     while true {
-      self.spaces()
+      self.l.spaces()
       self.combinator()
-      let first = link == CHILD ? CHILD : (self.number == ALONE ? UNDER : self.number)
+      let first = link == CHILD ? CHILD : (self.l.number == ALONE ? UNDER : self.l.number)
       if first >= BESIDES {
         self.needs = self.needs | BESIDE
       }
       self.chain(INNER)
       weight = heavier(weight, self.weight)
-      self.part(Part(kind: HAS, link: first, other: self.number, stage: self.parts[self.number].stage))
-      bits = bits | 1 << self.number
-      if self.at(0) != 44 {
+      self.part(Part(kind: HAS, link: first, other: self.l.number, stage: self.parts[self.l.number].stage))
+      bits = bits | 1 << self.l.number
+      if self.l.at(0) != 44 {
         break
       }
-      self.i++
+      self.l.i++
     }
-    self.close(41, "`,` or `)`")
+    self.l.close(41, "`,` or `)`")
     self.nested--
     self.now = outer
     self.now.weight.classes -= 1
@@ -601,7 +428,7 @@ private type Parser {
   private var fn deeper(self) {
     self.nested++
     if self.nested > MOST_NESTED {
-      self.wrong("`(` in `(`, more than {MOST_NESTED} deep")
+      self.l.wrong("`(` in `(`, more than {MOST_NESTED} deep")
     }
   }
 
@@ -610,40 +437,40 @@ private type Parser {
   // `div.big#main[title]:first-child`, into `now`.
   private var fn compound(self) {
     self.now = Part()
-    if self.at(0) == 42 {
-      self.i++
-    } else if self.starts_name() {
-      self.name("a name")
+    if self.l.at(0) == 42 {
+      self.l.i++
+    } else if self.l.starts_name() {
+      self.l.name("a name")
       self.now.weight.names += 1
       self.test(NAME, 0, 0)
-      self.named(2, 0, self.got.lower())
-      self.named(1, 0, self.got)
-    } else if self.at(0) != 46 and self.at(0) != 35 and self.at(0) != 91 and self.at(0) != 58 {
-      self.wrong("an element's name, `*`, `.`, `#`, `[` or `:` was expected")
+      self.named(2, 0, self.l.got.lower())
+      self.named(1, 0, self.l.got)
+    } else if self.l.at(0) != 46 and self.l.at(0) != 35 and self.l.at(0) != 91 and self.l.at(0) != 58 {
+      self.l.wrong("an element's name, `*`, `.`, `#`, `[` or `:` was expected")
     }
-    if self.at(0) == 124 {
-      self.wrong("a name with `|`, for a namespace, isn't one that html knows")
+    if self.l.at(0) == 124 {
+      self.l.wrong("a name with `|`, for a namespace, isn't one that html knows")
     }
     while true {
-      let sign = self.at(0)
+      let sign = self.l.at(0)
       if sign == 46 {
-        self.i++
-        self.name("a class")
+        self.l.i++
+        self.l.name("a class")
         self.word()
         self.now.weight.classes += 1
-        self.test(CLASS, self.number, 0)
+        self.test(CLASS, self.l.number, 0)
       } else if sign == 35 {
-        self.i++
-        let start = self.i
-        self.name_rest()
-        if self.i == start {
-          self.wrong("an id was expected")
+        self.l.i++
+        let start = self.l.i
+        self.l.name_rest()
+        if self.l.i == start {
+          self.l.wrong("an id was expected")
         }
         self.word()
         self.now.weight.ids += 1
-        self.test(ID, self.number, 0)
+        self.test(ID, self.l.number, 0)
       } else if sign == 91 {
-        self.i++
+        self.l.i++
         self.attribute()
       } else if sign == 58 {
         self.state()
@@ -655,21 +482,21 @@ private type Parser {
 
   // What's between two parts, in `number`.
   private var fn combinator(self) {
-    self.spaces()
-    let link = match self.at(0) {
+    self.l.spaces()
+    let link = match self.l.at(0) {
       62 -> CHILD
       43 -> BESIDES
       126 -> AFTER
       _ -> ALONE
     }
     if link != ALONE {
-      self.i++
-      self.spaces()
-      self.number = link
+      self.l.i++
+      self.l.spaces()
+      self.l.number = link
       return
     }
-    let ends = self.at(0) < 0 or self.at(0) == 44 or self.at(0) == 41
-    self.number = self.yes and not ends ? UNDER : ALONE
+    let ends = self.l.at(0) < 0 or self.l.at(0) == 44 or self.l.at(0) == 41
+    self.l.number = self.l.yes and not ends ? UNDER : ALONE
   }
 
   /*
@@ -677,7 +504,7 @@ private type Parser {
     that stands for all of it: the last one, or for `:has` the first.
   */
   private var fn chain(self, kind: Int) {
-    self.spaces()
+    self.l.spaces()
     var weight = Weight(0, 0, 0)
     var parts: List[Part] = []
     var links: List[Int] = []
@@ -686,7 +513,7 @@ private type Parser {
       weight = added(weight, self.now.weight)
       parts.push(self.now)
       self.combinator()
-      let link = self.number
+      let link = self.l.number
       links.push(link)
       if link == ALONE {
         break
@@ -709,7 +536,7 @@ private type Parser {
         part.stage = self.parts[last].stage
       }
       self.part(part)
-      last = self.number
+      last = self.l.number
     }
     self.weight = weight
   }
@@ -770,15 +597,15 @@ private type Parser {
       }
       self.had = self.parts.len()
       self.chain(PLAIN)
-      answers = answers | 1 << self.number
+      answers = answers | 1 << self.l.number
       self.out.weights.push(self.weight)
-      if self.at(0) != 44 {
+      if self.l.at(0) != 44 {
         break
       }
-      self.i++
+      self.l.i++
     }
-    if self.i < self.s.len() {
-      self.wrong("a combinator, a `,` or the end was expected")
+    if self.l.i < self.l.s.len() {
+      self.l.wrong("a combinator, a `,` or the end was expected")
     }
     self.finish(answers)
     self.out.words = self.words.to_bytes()
@@ -799,35 +626,18 @@ private fn heavier(a: Weight, b: Weight) -> Weight {
   a.names > b.names ? a : b
 }
 
-private fn hex(b: Int) -> Int {
-  if is_digit(b) {
-    b - 48
-  } else if b >= 65 and b <= 70 {
-    b - 55
-  } else if b >= 97 and b <= 102 {
-    b - 87
-  } else {
-    -1
-  }
-}
-
-// The letter with this number, or U+FFFD.
-private fn letter(number: Int) -> String {
-  let fine = number > 0 and number <= 1114111 and (number < 55296 or number > 57343)
-  var out: List[Byte] = []
-  var bytes = utf8(fine ? number : 65533)
-  while bytes != 0 {
-    out.push(bytes & 255)
-    bytes = bytes >> 8
-  }
-  out.to_bytes().to_string() ?? ""
-}
+// The longest selector: each thirty selectors between commas are a walk through
+// the page.
+let LONGEST = 10_000
 
 fn compile(css: String) -> Compiled! {
-  var parser = Parser(css: css, s: css.to_bytes())
+  if css.len() > LONGEST {
+    return Invalid("the selector has {css.len()} bytes: more than {LONGEST} aren't read")
+  }
+  var parser = Parser(Letters(css: css, s: css.to_bytes()))
   parser.read()
-  if parser.problem != "" {
-    return Invalid(parser.problem)
+  if parser.l.problem != "" {
+    return Invalid(parser.l.problem)
   }
   numbered(parser.out)
 }

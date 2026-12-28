@@ -1,0 +1,165 @@
+/*
+  reading/letters.bx: letters that mean something in HTML, both ways, and pages
+  in older encodings. An inner part of the html package: use `import html`.
+*/
+
+import reading.references.{WINDOWS, bytes_of, reference, taken, utf8}
+
+// ================================================================ escaping
+
+// The bytes of a text with `&`, `<`, `>`, `"` and `'` as `&amp;` and so on;
+// with `all`, also what would end a value without quotes.
+fn escaped(s: Bytes, all: Bool) -> List[Byte] {
+  let words = "&amp;&lt;&gt;&quot;&#39;"
+  var out: List[Byte] = []
+  for i in 0..s.len() {
+    let b = s.byte(i)
+    var from = 0
+    var to = 0
+    if b <= 62 {
+      if b == 38 {
+        to = 5
+      } else if b == 60 {
+        from = 5
+        to = 9
+      } else if b == 62 {
+        from = 9
+        to = 13
+      } else if b == 34 {
+        from = 13
+        to = 19
+      } else if b == 39 {
+        from = 19
+        to = 24
+      }
+    }
+    if to != 0 {
+      for k in from..to {
+        out.push(words.byte(k))
+      }
+    } else if all and (b <= 32 or b == 47 or b == 61 or b == 96) {
+      // &#32; and the like.
+      out.push(38)
+      out.push(35)
+      if b >= 10 {
+        out.push(48 + b / 10)
+      }
+      out.push(48 + b % 10)
+      out.push(59)
+    } else {
+      out.push(b)
+    }
+  }
+  out
+}
+
+fn unescaped(s: Bytes) -> List[Byte] {
+  var out: List[Byte] = []
+  var i = 0
+  while i < s.len() {
+    let b = s.byte(i)
+    let found = b == 38 ? reference(s, i, s.len(), false) : 0
+    var bytes = found != 0 ? bytes_of(found) : b
+    i += found != 0 ? taken(found) : 1
+    if bytes == 0 {
+      out.push(0)
+    }
+    while bytes != 0 {
+      out.push(bytes & 255)
+      bytes = bytes >> 8
+    }
+  }
+  out
+}
+
+// ================================================================ encodings
+
+// The bytes of a letter, one after the other.
+let BAD = 65533
+
+// Windows-1252, which is also what browsers read when a page says ISO-8859-1.
+fn from_windows(s: Bytes) -> List[Byte] {
+  var out: List[Byte] = []
+  for i in 0..s.len() {
+    let b = s.byte(i)
+    var bytes = b < 128 ? b : utf8(b < 160 ? WINDOWS[b - 128] : b)
+    if b == 0 {
+      out.push(0)
+    }
+    while bytes != 0 {
+      out.push(bytes & 255)
+      bytes = bytes >> 8
+    }
+  }
+  out
+}
+
+fn from_utf16(s: Bytes, low_first: Bool) -> List[Byte] {
+  var out: List[Byte] = []
+  let first = low_first ? 0 : 1
+  var i = 0
+  while i < s.len() {
+    // Half a letter at the end isn't one.
+    var c = i + 1 < s.len() ? s.byte(i + first) | s.byte(i + 1 - first) << 8 : BAD
+    i += 2
+    if c >= 55296 and c < 57344 {
+      let next = i + 1 < s.len() ? s.byte(i + first) | s.byte(i + 1 - first) << 8 : 0
+      if c < 56320 and next >= 56320 and next < 57344 {
+        c = 65536 + ((c - 55296) << 10 | next - 56320)
+        i += 2
+      } else {
+        c = BAD
+      }
+    }
+    if c == 0 {
+      out.push(0)
+    }
+    var bytes = c == 0 ? 0 : utf8(c)
+    while bytes != 0 {
+      out.push(bytes & 255)
+      bytes = bytes >> 8
+    }
+  }
+  out
+}
+
+// UTF-8 with what isn't in it as U+FFFD, one for each piece, as browsers do.
+fn from_utf8(s: Bytes) -> List[Byte] {
+  var out: List[Byte] = []
+  var i = 0
+  while i < s.len() {
+    let b = s.byte(i)
+    // How many bytes it should have, and what the second one may be.
+    var size = 1
+    var low = 128
+    var high = 191
+    if b >= 194 and b <= 223 {
+      size = 2
+    } else if b >= 224 and b <= 239 {
+      size = 3
+      low = b == 224 ? 160 : 128
+      high = b == 237 ? 159 : 191
+    } else if b >= 240 and b <= 244 {
+      size = 4
+      low = b == 240 ? 144 : 128
+      high = b == 244 ? 143 : 191
+    }
+    var got = 1
+    while got < size and i + got < s.len() and s.byte(i + got) >= low and s.byte(i + got) <= high {
+      got++
+      low = 128
+      high = 191
+    }
+    if got < size or (size == 1 and b >= 128) {
+      out.push(239)
+      out.push(191)
+      out.push(189)
+    } else {
+      for k in 0..size {
+        out.push(s.byte(i + k))
+      }
+    }
+    i += got
+  }
+  out
+}

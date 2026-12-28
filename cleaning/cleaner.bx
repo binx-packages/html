@@ -1,0 +1,382 @@
+/*
+  cleaning/cleaner.bx: cleans HTML with a set of rules. An inner part of the
+  html package: use `import html`.
+*/
+
+import cleaning.lists.{MANY_IDS, ONE_ID}
+import cleaning.rules.{Rules, classes_of, no_tags}
+import cleaning.styles.{styles_left}
+import cleaning.sweep
+import cleaning.table.{Maker, Table, starts_with_one}
+import cleaning.usual
+import document.document.{Document, Options, read_piece}
+import document.node.{Node, words_of}
+import names.known
+import tree.arena
+import tree.page.{Page}
+import url
+import writing.source
+
+/*
+  Makes the rules ready, once for all the texts they're for. Rules that can't be
+  safe, or that HTML doesn't know, stop the program here, saying which.
+*/
+fn cleaner(rules: Rules) -> Cleaner {
+  match ready(rules) {
+    ok(made) -> made
+    err(e) -> panic("html: {e.message}")
+  }
+}
+
+// The same for rules that the program didn't write, from a file of settings.
+fn checked_cleaner(rules: Rules) -> Cleaner! {
+  ready(rules)
+}
+
+private fn ready(rules: Rules) -> Cleaner! {
+  var maker = Maker(rules, [])
+  maker.make()
+  if maker.problem == "" and rules.base != "" and url.parse(rules.base).host == "" {
+    return Invalid("`{rules.base}` can't be what addresses are relative to: it should be a whole one, https://...")
+  }
+  if maker.problem != "" {
+    return Invalid(maker.problem)
+  }
+  Cleaner(rules, Table(maker.table, maker.words.to_bytes(), maker.names))
+}
+
+/*
+  A stranger's HTML with only what is safe in a page: words, lists, tables,
+  links and images. No script runs from it.
+*/
+@trusted(html)
+fn clean(text: String) -> String {
+  Cleaner(Rules(), Table(usual.RULES, usual.WORDS.to_bytes(), [])).clean(text)
+}
+
+// Its text without any tag, as HTML: `<` in it is `&lt;`.
+@trusted(html)
+fn strip(text: String) -> String {
+  Cleaner(no_tags(), Table(usual.TEXT_RULES, usual.TEXT_WORDS.to_bytes(), [])).clean(text)
+}
+
+type Cleaner {
+  rules: Rules
+  table: Table
+
+  // Only what the rules allow, as HTML.
+  @trusted(html)
+  fn clean(self, text: String) -> String {
+    let p = self.swept(text)
+    let out = source.write(p.nodes, p.source, p.more, p.names, 0, source.INNER)
+    out.to_bytes().to_string() ?? ""
+  }
+
+  // The same as a page, to search and to change.
+  fn page(self, text: String) -> Document {
+    Document(self.swept(text), self.options())
+  }
+
+  private fn options(self) -> Options {
+    Options(max_depth: self.rules.max_depth)
+  }
+
+  private fn swept(self, text: String) -> Page {
+    var p = read_piece(text, self.options(), "div", arena.HTML)
+    for name in self.table.names {
+      p.add_name(name)
+    }
+    let base = p.more.len()
+    p.more.append(self.table.words)
+    p.nodes = sweep.sweep(p.nodes, p.source, p.more, self.own(p), self.table.rules, base, arena.WIDTH)
+    let many = p.nodes.pop() ?? 0
+    var looks: List[Int] = []
+    for _i in 0..2 * many {
+      looks.push(p.nodes.pop() ?? 0)
+    }
+    // From the last one: taking an attribute out moves those after it.
+    for i in 0..many {
+      p = self.settled(p, looks[2 * i + 1], looks[2 * i])
+    }
+    p
+  }
+
+  // What the rules know of the names that HTML doesn't: sweep.bx says how.
+  private fn own(self, p: Page) -> List[Int] {
+    var out: List[Int] = []
+    // The first of the page's own names is at the second place.
+    let count = p.names.len() / 3 - 1
+    if count <= 0 {
+      return out
+    }
+    var number = List.filled(count, 0)
+    var back: List[Int] = []
+    for i in 0..self.table.names.len() {
+      let at = p.number(self.table.names[i])
+      number[at - known.KNOWN] = known.KNOWN + i
+      back.push(at)
+    }
+    for i in 0..count {
+      let name = p.name(known.KNOWN + i)
+      let element = starts_with_one(name, self.rules.elements_from) ? sweep.AS_ELEMENT : 0
+      let attribute = starts_with_one(name, self.rules.attributes_from) ? sweep.AS_ATTRIBUTE : 0
+      out.push(number[i] << 2 | element | attribute)
+    }
+    for at in back {
+      out.push(at)
+    }
+    out
+  }
+
+  // ================================================================ what numbers can't say
+
+  // One attribute with all its rules.
+  private fn settled(self, start: Page, node: Int, at: Int) -> Page {
+    var p = start
+    let element = p.name(p.nodes[node] >> arena.NAME_AT)
+    let key = p.nodes[at - 1] >> 2
+    let name = p.name(key)
+    match self.value(element, name, p.text(p.nodes[at])) {
+      none -> {
+        if element == "iframe" and name == "src" {
+          p.take(node)
+        }
+        p.drop_attribute(node, key)
+      }
+      some(value) -> {
+        p.set_attribute(node, name, value)
+        if name == "href" {
+          p = self.marked(p, node)
+        }
+      }
+    }
+    p
+  }
+
+  // What the attribute says in the end, or `none` when it goes.
+  private fn value(self, element: String, name: String, before: String) -> String? {
+    let set = self.rules
+    var value = before
+    match set.change {
+      some(change) -> match change(element, name, value) {
+        some(other) -> value = other
+        none -> return none
+      }
+      none -> {}
+    }
+
+    // ---- one of a few
+    if set.values.has("{element} {name}") {
+      let few = set.values["{element} {name}"] ?? []
+      if not one_of(value, few) {
+        return none
+      }
+    }
+    if name == "class" {
+      let allowed = classes_of(set, element)
+      if allowed.len() > 0 {
+        value = kept(value, allowed)
+        if value == "" {
+          return none
+        }
+      }
+    }
+    if name == "style" {
+      value = styles_left(value, set.styles)
+      if value == "" {
+        return none
+      }
+    }
+
+    // ---- addresses
+    let verdict = self.verdict(element, name)
+    if element == "iframe" and name == "src" {
+      return self.shows(value) ? value : none
+    }
+    if verdict == sweep.ADDRESS or verdict == sweep.PICTURE {
+      let judged = self.judge(value, verdict)
+      if judged == sweep.REFUSED {
+        return none
+      }
+      if set.base != "" and not has_scheme(value) and not value.trim().starts_with("#") {
+        value = whole(set.base, value)
+      }
+    }
+    if verdict == sweep.ADDRESSES {
+      if sweep.addresses(value.to_bytes(), [], arena.ref(0, value.len(), 0), self.table.rules) == sweep.REFUSED {
+        return none
+      }
+      if set.base != "" {
+        value = whole_set(set.base, value)
+      }
+    }
+    set.id_prefix == "" ? value : named(set.id_prefix, name, value)
+  }
+
+  private fn verdict(self, element: String, name: String) -> Int {
+    Maker(self.rules, []).verdict(element, name) & sweep.VERDICT
+  }
+
+  private fn judge(self, address: String, kind: Int) -> Int {
+    sweep.address(address.to_bytes(), [], arena.ref(0, address.len(), 0), self.table.rules, kind)
+  }
+
+  // May an <iframe> show it?
+  private fn shows(self, address: String) -> Bool {
+    let text = address.starts_with("//") ? "https:{address}" : address
+    let parts = url.parse(text) catch _e {
+      return false
+    }
+    parts.scheme == "https" and parts.user == "" and self.rules.iframes.contains(parts.host.lower())
+  }
+
+  // `rel` and `target` of a link whose address was looked at here.
+  private fn marked(self, start: Page, node: Int) -> Page {
+    var p = start
+    let href = Node(p, node).attr("href") ?? ""
+    let away = self.judge(href, sweep.ADDRESS) == sweep.AWAY
+    let rel = self.table.rules[away ? sweep.AWAY_REL : sweep.REL]
+    if rel != arena.MISSING {
+      p.set_attribute(node, "rel", self.word(rel))
+    }
+    if away and self.rules.away_in_new_tab {
+      p.set_attribute(node, "target", "_blank")
+    }
+    p
+  }
+
+  private fn word(self, ref: Int) -> String {
+    self.table.words.slice(arena.from(ref), arena.end(ref)).to_string() ?? ""
+  }
+}
+
+// ================================================================ small ones
+
+private fn one_of(value: String, few: List[String]) -> Bool {
+  for one in few {
+    if one.lower() == value.lower() {
+      return true
+    }
+  }
+  false
+}
+
+private fn kept(classes: String, allowed: List[String]) -> String {
+  var out: List[String] = []
+  for word in words_of(classes) {
+    if allowed.contains(word) {
+      out.push(word)
+    }
+  }
+  out.join(" ")
+}
+
+private fn named(prefix: String, name: String, value: String) -> String {
+  if name == "href" or name == "usemap" {
+    let id = value.starts_with("#") ? value.slice(1, value.len()) : ""
+    return id == "" ? value : "#{with_prefix(prefix, id)}"
+  }
+  if ONE_ID.contains(name) {
+    return with_prefix(prefix, value)
+  }
+  if MANY_IDS.contains(name) {
+    var out: List[String] = []
+    for word in words_of(value) {
+      out.push(with_prefix(prefix, word))
+    }
+    return out.join(" ")
+  }
+  value
+}
+
+// Once is enough: a text that was cleaned before stays as it is.
+private fn with_prefix(prefix: String, id: String) -> String {
+  id.starts_with(prefix) ? id : prefix + id
+}
+
+// ---- addresses that are relative to another
+
+fn has_scheme(address: String) -> Bool {
+  let text = address.trim()
+  for i in 0..text.len() {
+    let b = text.byte(i)
+    if b == 58 {
+      return true
+    }
+    if b == 47 or b == 63 or b == 35 {
+      return false
+    }
+  }
+  false
+}
+
+// `address` as a browser on the page `base` would ask for it.
+fn whole(base: String, address: String) -> String {
+  let text = address.trim().replace("\t", "").replace("\n", "").replace("\r", "").replace("\\", "/")
+  let start = (base.find("//") ?? 0) + 2
+  let end_of_host = after(base, start, "/?#")
+  let origin = base.slice(0, end_of_host)
+  let path = base.slice(end_of_host, after(base, end_of_host, "?#"))
+  if text == "" {
+    return origin + path
+  }
+  if text.starts_with("//") {
+    return base.slice(0, start - 2) + text
+  }
+  let cut = after(text, 0, "?#")
+  let rest = text.slice(cut, text.len())
+  if cut == 0 {
+    return origin + (path == "" ? "/" : path) + rest
+  }
+  var steps: List[String] = []
+  let asked = text.slice(0, cut)
+  if not asked.starts_with("/") {
+    steps = path.split("/")
+    let _file = steps.pop()
+  }
+  var out: List[String] = []
+  for step in steps {
+    out = stepped(out, step)
+  }
+  let parts = asked.split("/")
+  for i in (asked.starts_with("/") ? 1 : 0)..parts.len() {
+    out = stepped(out, parts[i])
+    if i == parts.len() - 1 and (parts[i] == "." or parts[i] == "..") {
+      out.push("")
+    }
+  }
+  "{origin}/{out.join("/")}{rest}"
+}
+
+private fn stepped(steps: List[String], step: String) -> List[String] {
+  var out = steps
+  if step == ".." {
+    let _last = out.pop()
+  } else if step != "." and not (step == "" and out.len() == 0) {
+    out.push(step)
+  }
+  out
+}
+
+// Where the first of these letters is from `start` on, or the end.
+private fn after(text: String, start: Int, letters: String) -> Int {
+  for i in start..text.len() {
+    if letters.contains(text.slice(i, i + 1)) {
+      return i
+    }
+  }
+  text.len()
+}
+
+// Each address in a `srcset`: "a.png 1x, b.png 2x".
+private fn whole_set(base: String, value: String) -> String {
+  var out: List[String] = []
+  for part in value.split(",") {
+    let words = words_of(part)
+    if words.len() > 0 {
+      let first = has_scheme(words[0]) ? words[0] : whole(base, words[0])
+      out.push(words.len() > 1 ? "{first} {words[1]}" : first)
+    }
+  }
+  out.join(", ")
+}

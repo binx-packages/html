@@ -1,0 +1,190 @@
+/*
+  cleaning/rules.bx: what a stranger's HTML may have, in words. An inner part of
+  the html package: use `import html`.
+*/
+
+import cleaning.lists.{WRITING}
+
+// ================================================================ sets of words
+
+// What a link says of the page it goes to, for browsers and search engines.
+enum Rel {
+  Nofollow = "nofollow"        // search engines: we don't vouch for it
+  Ugc = "ugc"                  // search engines: a visitor wrote it
+  Sponsored = "sponsored"      // search engines: it's paid for
+  Noopener = "noopener"        // that page can't reach the window it came from
+  Noreferrer = "noreferrer"    // that page isn't told where the reader came from
+  External = "external"        // it goes to another site
+}
+
+// What the page in an <iframe> may do. Nothing of this without it.
+enum Sandbox {
+  Downloads = "allow-downloads"
+  Forms = "allow-forms"
+  Modals = "allow-modals"
+  OrientationLock = "allow-orientation-lock"
+  PointerLock = "allow-pointer-lock"
+  Popups = "allow-popups"
+  PopupsEscape = "allow-popups-to-escape-sandbox"
+  Presentation = "allow-presentation"
+  SameOrigin = "allow-same-origin"
+  Scripts = "allow-scripts"
+  StorageAccess = "allow-storage-access-by-user-activation"
+  TopByClick = "allow-top-navigation-by-user-activation"
+}
+
+// ================================================================ the rules
+
+/*
+  What may be in a stranger's HTML. As it is, it's for what people write: words,
+  lists, tables, links and images. Each setting is a field, and `allow`,
+  `refuse` and the others give the rules back with one thing changed:
+
+    let rules = html.Rules(id_prefix: "comment-").allow("video", ["src"]).refuse(["img"])
+    let comments = html.cleaner(rules)
+*/
+type Rules {
+  // The elements that stay, each with the attributes that only it may have.
+  // `{}`: no tags at all, only the text.
+  elements: Map[String, List[String]] = WRITING
+
+  // Attributes that any of them may have, and what the names of others may start
+  // with: "data-".
+  attributes: List[String] = ["dir", "lang", "title"]
+  attributes_from: List[String] = []
+
+  // Starts of the names of your own elements that stay: "my-".
+  elements_from: List[String] = []
+
+  // Elements that go with all that's in them. Of the others that go, what's in
+  // them stays.
+  dropped: List[String] = [
+    "script",
+    "style",
+    "title",
+    "template",
+    "noscript",
+    "noembed",
+    "noframes",
+    "iframe",
+    "object",
+  ]
+
+  // Attributes that may only say one of these: {"input type": ["checkbox"]}.
+  // Capitals don't matter.
+  values: Map[String, List[String]] = {}
+
+  // Attributes that the rules give, whatever the text says:
+  // {"img loading": "lazy"}.
+  given: Map[String, String] = {}
+
+  // The classes that an element may have, "*" for any element:
+  // {"code": ["language-php"]}.
+  classes: Map[String, List[String]] = {}
+
+  // The CSS properties that `style` may set: ["color", "text-align"].
+  styles: List[String] = []
+
+  // ---- addresses
+
+  // What an address may start with. `javascript:` can't be one of them.
+  schemes: List[String] = ["http", "https", "mailto", "tel", "sms", "ftp", "ftps", "sftp", "xmpp", "irc", "ircs", "geo"]
+  image_schemes: List[String] = ["http", "https"]
+
+  // Images that are in the address itself: PNG, GIF, JPEG, WebP and AVIF.
+  data_images: Bool = false
+
+  // Addresses without a scheme: "/orders/12", "photo.png".
+  relative: Bool = true
+
+  // What they're relative to: they come out whole.
+  base: String = ""
+
+  // ---- links
+
+  rel: List[Rel] = [Noopener, Noreferrer, Nofollow]
+
+  // The same for those to another site; `none`: as the others.
+  away_rel: List[Rel]? = none
+
+  // They open in another tab.
+  away_in_new_tab: Bool = false
+
+  // ---- <iframe>
+
+  // The sites that one may show: ["www.youtube-nocookie.com"]. With `https`, and
+  // without anything else that's in the tag but its size and its title.
+  iframes: List[String] = []
+  sandbox: List[Sandbox] = [Scripts, SameOrigin, Presentation]
+
+  // ---- the rest
+
+  // Comments stay.
+  comments: Bool = false
+
+  // In front of every id and name, so that none can be taken for one of yours.
+  id_prefix: String = ""
+
+  // A space where the tag of a paragraph or of another block was, so that
+  // `<p>one</p><p>two</p>` isn't "onetwo".
+  spaces: Bool = false
+
+  // Asked for each attribute that stays: an element, an attribute, its value.
+  // Gives the value to write, or `none` for no attribute. What it gives is
+  // looked at by all the other rules.
+  change: (fn(String, String, String) -> String?)? = none
+
+  // How deep elements go into each other.
+  max_depth: Int = 512
+
+  // ================================================================ with one thing changed
+
+  // One more element, or more attributes for one that stays already.
+  fn allow(self, element: String, attributes: List[String]) -> Rules {
+    var out = self
+    var all = out.elements[element] ?? []
+    for name in attributes {
+      if not all.contains(name) {
+        all.push(name)
+      }
+    }
+    out.elements[element] = all
+    out
+  }
+
+  fn refuse(self, elements: List[String]) -> Rules {
+    var out = self
+    for name in elements {
+      out.elements.remove(name)
+    }
+    out
+  }
+
+  fn refuse_attributes(self, element: String, attributes: List[String]) -> Rules {
+    var out = self
+    var left: List[String] = []
+    for name in out.elements[element] ?? [] {
+      if not attributes.contains(name) {
+        left.push(name)
+      }
+    }
+    if out.elements.has(element) {
+      out.elements[element] = left
+    }
+    out
+  }
+}
+
+// Rules without any tag: the text alone.
+fn no_tags() -> Rules {
+  Rules(elements: {}, spaces: true)
+}
+
+// The classes that this element may have.
+fn classes_of(set: Rules, element: String) -> List[String] {
+  var out = set.classes[element] ?? []
+  for name in set.classes["*"] ?? [] {
+    out.push(name)
+  }
+  out
+}
