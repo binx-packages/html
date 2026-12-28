@@ -4,7 +4,7 @@
 */
 
 import selecting.parse.{Compiled, placed}
-import selecting.passes.{ASKED, ITSELF, ONE, QUIRKY, ROOT, SCOPE, WITHIN, holding, pick, pick_whole}
+import selecting.passes.{ASKED, ITSELF, ONE, QUIRKY, ROOT, SCOPE, WITHIN, holding, is_short, pick, pick_short, pick_whole}
 import selecting.program.{
   BESIDE,
   HEADER,
@@ -76,6 +76,9 @@ fn top_of(n: List[Int], node: Int) -> Int {
   `:scope` stands for.
 */
 fn choose(p: Page, all: Compiled, root: Int, place: Where, one: Bool, scope: Int) -> List[Int] {
+  if place == In and all.programs.len() == 1 and all.names.len() == 0 and is_short(all.programs[0]) {
+    return pick_short(p.nodes, p.source, p.more, all.programs[0], all.words, root, one, p.quirks == 2)
+  }
   var ask = List.filled(ASKED, 0)
   ask[ITSELF] = match place {
     In -> 0

@@ -640,6 +640,64 @@ fn compile(css: String) -> Compiled! {
   if css.len() > LONGEST {
     return Invalid("the selector has {css.len()} bytes: more than {LONGEST} aren't read")
   }
+  match simple(css) {
+    some(all) -> all
+    none -> compile_any(css)
+  }
+}
+
+/*
+  A name, a `.class` or an `#id` alone: what most programs look for, one element
+  after the other. Made at once, it's what compile_any makes of it.
+*/
+fn simple(css: String) -> Compiled? {
+  let s = css.to_bytes()
+  let sign = s.len() > 1 ? s.byte(0) : 0
+  let start = sign == 46 or sign == 35 ? 1 : 0
+  if not is_plain(s, start) {
+    return none
+  }
+  if start == 1 {
+    let is_id = sign == 35
+    let test = is_id ? ID : CLASS
+    return Compiled(
+      [[1, 1, 0, 1, 0, 0, HEADER + PART, HEADER + PART + 3, test, ref(0, s.len() - 1, 0), 0]],
+      s.slice(1, s.len()),
+      [],
+      [],
+      [Weight(is_id ? 1 : 0, is_id ? 0 : 1, 0)],
+      false,
+    )
+  }
+  let number = known_number(s)
+  if number == 0 {
+    return none
+  }
+  Compiled(
+    [[1, 1, 0, 1, 0, 0, HEADER + PART, HEADER + PART + 3, NAME, number, number]],
+    "".to_bytes(),
+    [],
+    [],
+    [Weight(0, 0, 1)],
+    false,
+  )
+}
+
+// Small letters, digits and `-` from here on, and a letter first?
+private fn is_plain(s: Bytes, start: Int) -> Bool {
+  if s.len() <= start or s.byte(start) < 97 or s.byte(start) > 122 {
+    return false
+  }
+  for i in start..s.len() {
+    let b = s.byte(i)
+    if not ((b >= 97 and b <= 122) or (b >= 48 and b <= 57) or b == 45) {
+      return false
+    }
+  }
+  true
+}
+
+fn compile_any(css: String) -> Compiled! {
   var parser = Parser(Letters(css: css, s: css.to_bytes()))
   parser.read()
   if parser.l.problem != "" {

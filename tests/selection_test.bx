@@ -4,6 +4,7 @@
 */
 
 import html
+import selecting.parse
 
 let CARDS = """
   <section id="s1"><div class="card a">one</div><div class="card b">two <i>i</i></div>
@@ -216,4 +217,22 @@ fn test_wrong_selectors_say_where() {
   assert(problem("a b c d e f g h i j k l m n o p q r s t u v w x y z a b c d e f").contains("more than 30 parts"))
   assert(problem("{":not(".repeat(20)}a").contains("more than 16 deep"))
   assert(problem("a,".repeat(6000)).contains("more than 10000 aren't read"))
+}
+
+// A name, a class or an id alone has a way of its own: the same comes out.
+fn test_simple_selectors_are_like_any() -> ! {
+  for css in ["p", "h1", "lineargradient", "g", ".price", ".a-1", "#p1"] {
+    let short = parse.simple(css) ?? parse.compile_any("*")
+    let long = parse.compile_any(css)
+    assert(short.programs == long.programs, css)
+    assert(short.words == long.words, css)
+    assert_eq(short.names.len() + long.names.len(), 0)
+    assert_eq([short.weights[0].ids, short.weights[0].classes, short.weights[0].names], [long.weights[0].ids, long.weights[0].classes, long.weights[0].names])
+  }
+  for css in ["", ".", "#", "P", "x-y", "p b", ".é", ".1", "linearGradient", "p,", "a.b"] {
+    match parse.simple(css) {
+      some(_one) -> assert(false, css)
+      none -> {}
+    }
+  }
 }

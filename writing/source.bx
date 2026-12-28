@@ -132,8 +132,6 @@ let OPEN = 1             // <
 let OPEN_COMMENT = 4     // <!--
 let CLOSE_COMMENT = 515  // -->
 let CLOSE = 1025         // >
-let OPEN_END = 1282      // </
-let EQUALS = 1794        // ="
 let QUOTE = 2049         // "
 let SPACE_ONE = 2561     // a space
 let PUBLIC = 2567        // PUBLIC, with the space before it
@@ -163,6 +161,12 @@ private fn escape_of(b: Int, how: Int) -> Int {
   } else {
     b == 34 and how == AS_VALUE ? QUOT : 0
   }
+}
+
+// Is it a byte that no text or value writes in another way?
+@inline
+private fn stays(b: Int) -> Bool {
+  (b > 62 and b != 160) or (b < 60 and b != 38 and b != 34)
 }
 
 // The ref of a name's letters, in the names that HTML knows or in `more`.
@@ -200,22 +204,17 @@ let MOST_LEVELS = 40
 
 // ================================================================ the writer
 
-// Steps of a tag. A node starts at START; attributes are VALUES and what's
-// between them.
+// Steps of a tag. A node starts at START; each attribute is a KEY and a VALUE.
 let START = 0
-let NAMED = 1
-let GAP = 2
-let KEY = 3
-let SIGN = 4
-let VALUE = 5
-let ENDED = 6
-let SHUT = 7
+let KEY = 1
+let VALUE = 2
+let ENDED = 3
+let ASKED = 4            // an instruction's `?`
 let BODY = 8             // a comment's text, an instruction's
 let DATA_GAP = 9
 let FINISH = 10
 let INSIDE = 11          // what's in it is next
 let END_NAME = 12
-let END_SHUT = 13
 let LEAVE = 14
 let ADDRESS = 15         // a doctype's: its word, a space, a quote, itself
 let OVER = 40
@@ -252,6 +251,8 @@ fn write(n: List[Int], s: Bytes, more: List[Byte], names: List[Int], root: Int, 
     var piece = 0            // a ref, or with IN_FIXED a piece of that
     var mode = AS_IT_IS
     var flows = false
+    var before = 0           // one or two letters before the piece, and after it
+    var after = 0
 
     // ============================================================ the next piece
 
@@ -269,42 +270,38 @@ fn write(n: List[Int], s: Bytes, more: List[Byte], names: List[Int], root: Int, 
           due = out.len() == 0 ? 0 : 2
         }
         starts = starts and kind == ELEMENT and not is_void(what)
-        piece = kind == COMMENT ? OPEN_COMMENT : OPEN
-        step = kind == ELEMENT ? NAMED : (kind == COMMENT ? BODY : (kind == DOCTYPE ? ADDRESS : KEY))
+        if kind == ELEMENT {
+          before = 60
+          piece = name_ref(names, name(what))
+          table = name(what) < known.KNOWN ? IN_NAMES : IN_MORE
+          i = 0
+          let bare = n[at + DATA] & COUNT == 0
+          after = bare ? 62 : 0
+          step = bare ? ENDED : KEY
+        } else {
+          piece = kind == COMMENT ? OPEN_COMMENT : OPEN
+          step = kind == COMMENT ? BODY : (kind == DOCTYPE ? ADDRESS : ASKED)
+        }
       }
-    } else if step == NAMED {
-      piece = name_ref(names, name(what))
-      table = name(what) < known.KNOWN ? IN_NAMES : IN_MORE
-      i = 0
-      step = GAP
-    } else if step == GAP {
-      // A space before an attribute, or the end of the tag.
-      let ends = i == n[at + DATA] & COUNT
-      piece = ends ? CLOSE : SPACE_ONE
-      step = ends ? ENDED : KEY
     } else if step == KEY {
-      if kind == ELEMENT {
-        let key = n[(n[at + DATA] >> COUNT_AT) + 2 * i] >> 2
-        piece = name_ref(names, key)
-        table = key < known.KNOWN ? IN_NAMES : IN_MORE
-        step = SIGN
-      } else {
-        // <?target data?>
-        piece = ASK
-        step = DATA_GAP
-      }
-    } else if step == SIGN {
-      piece = EQUALS
+      let key = n[(n[at + DATA] >> COUNT_AT) + 2 * i] >> 2
+      before = 32
+      piece = name_ref(names, key)
+      table = key < known.KNOWN ? IN_NAMES : IN_MORE
       step = VALUE
     } else if step == VALUE {
+      before = 61 | 34 << 8
       piece = n[(n[at + DATA] >> COUNT_AT) + 2 * i + 1]
       table = piece & 1
       mode = AS_VALUE
       i++
-      step = SHUT
-    } else if step == SHUT {
-      piece = QUOTE
-      step = GAP
+      let ends = i == n[at + DATA] & COUNT
+      after = ends ? 34 | 62 << 8 : 34
+      step = ends ? ENDED : KEY
+    } else if step == ASKED {
+      // <?target data?>
+      piece = ASK
+      step = DATA_GAP
     } else if step == ENDED {
       let first = keeps_spaces(what) and starts_with_line(n, s, more, at)
       if keeps_spaces(what) and pre == 0 {
@@ -343,15 +340,13 @@ fn write(n: List[Int], s: Bytes, more: List[Byte], names: List[Int], root: Int, 
       } else if is_void(what) {
         step = LEAVE
       } else {
-        piece = OPEN_END
         step = END_NAME
       }
     } else if step == END_NAME {
+      before = 60 | 47 << 8
       piece = name_ref(names, name(what))
       table = name(what) < known.KNOWN ? IN_NAMES : IN_MORE
-      step = END_SHUT
-    } else if step == END_SHUT {
-      piece = CLOSE
+      after = 62
       pre = at == pre ? 0 : pre
       step = LEAVE
     } else if step == LEAVE {
@@ -377,7 +372,6 @@ fn write(n: List[Int], s: Bytes, more: List[Byte], names: List[Int], root: Int, 
         // What is due as a space waits until after the end tag.
         let waits = due == 1
         due = waits ? 3 : due
-        piece = OPEN_END
         step = END_NAME
       }
     } else {
@@ -414,18 +408,86 @@ fn write(n: List[Int], s: Bytes, more: List[Byte], names: List[Int], root: Int, 
 
     // ============================================================ and into the page
 
+    if before != 0 {
+      if due == 1 or due == 2 {
+        let level = deep < MOST_LEVELS ? deep : MOST_LEVELS
+        for j in 0..(due == 2 ? 2 * level + 1 : 1) {
+          out.push(j == 0 and due == 2 ? 10 : 32)
+        }
+        starts = due == 1
+        due = 0
+      }
+      out.push(before & 255)
+      if before > 255 {
+        out.push(before >> 8)
+      }
+    }
     let first = table == IN_FIXED ? piece >> 8 : piece >> 31
     let last = first + (table == IN_FIXED ? piece & 255 : (piece >> 1) & 1073741823)
-    for k in first..last {
+    var k = first
+    while k < last {
+      // Most of it is copied as it is, in runs: to look first and copy then is
+      // three times faster than both at once.
+      if (due == 0 or due == 3) and not flows {
+        if table == IN_SOURCE {
+          var stop = mode == AS_IT_IS ? last : k
+          // 32 at a time.
+          while stop + 32 <= last {
+            var others = 0
+            for j in stop..stop + 32 {
+              others = others | (stays(s.byte(j)) ? 0 : 1)
+            }
+            if others != 0 {
+              break
+            }
+            stop += 32
+          }
+          while stop < last and stays(s.byte(stop)) {
+            stop++
+          }
+          for j in k..stop {
+            out.push(s.byte(j))
+          }
+          k = stop
+        } else if table == IN_MORE {
+          var stop = mode == AS_IT_IS ? last : k
+          // 32 at a time.
+          while stop + 32 <= last {
+            var others = 0
+            for j in stop..stop + 32 {
+              others = others | (stays(more[j]) ? 0 : 1)
+            }
+            if others != 0 {
+              break
+            }
+            stop += 32
+          }
+          while stop < last and stays(more[stop]) {
+            stop++
+          }
+          for j in k..stop {
+            out.push(more[j])
+          }
+          k = stop
+        } else {
+          while k < last {
+            out.push(table == IN_NAMES ? known.NAMES.byte(k) : FIXED.byte(k))
+            k++
+          }
+        }
+        if k == last {
+          break
+        }
+      }
+
       let b = if table == IN_SOURCE {
         s.byte(k)
       } else if table == IN_MORE {
         more[k]
-      } else if table == IN_NAMES {
-        known.NAMES.byte(k)
       } else {
         FIXED.byte(k)
       }
+      k++
       if flows {
         if is_space(b) {
           due = due == 0 and not starts ? 1 : due
@@ -442,7 +504,7 @@ fn write(n: List[Int], s: Bytes, more: List[Byte], names: List[Int], root: Int, 
         due = 0
       }
       let word = escape_of(b, mode)
-      let space = b == 160 and mode != AS_IT_IS and k > first and out[out.len() - 1] == 194
+      let space = b == 160 and mode != AS_IT_IS and k > first + 1 and out[out.len() - 1] == 194
       if word == 0 and not space {
         out.push(b)
         continue
@@ -454,6 +516,12 @@ fn write(n: List[Int], s: Bytes, more: List[Byte], names: List[Int], root: Int, 
       }
       for j in (space ? 1 : 0)..instead & 255 {
         out.push(FIXED.byte((instead >> 8) + j))
+      }
+    }
+    if after != 0 {
+      out.push(after & 255)
+      if after > 255 {
+        out.push(after >> 8)
       }
     }
     if due == 3 and step == LEAVE {

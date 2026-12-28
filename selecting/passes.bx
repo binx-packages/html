@@ -27,22 +27,26 @@ import selecting.program.{
   AT_TYPE,
   BESIDES,
   CHILD,
+  CLASS,
   HEADER,
   INDEX,
   INSIDE,
   LANG,
   LAST_INDEX,
+  NAME,
   NEEDS,
   PARENTS,
   PART,
   PARTS,
   STAGES,
   STAGE_AT,
+  TEST,
   TYPES,
   UNDER,
 }
-import selecting.tests.{fits, inside, lang_of}
-import tree.arena.{DATA, ELEMENT, FIRST, KIND, MISSING, NAME_AT, NEXT, PARENT, PREV, SPACE_AT, TEXT, from, length}
+import selecting.tests.{fits, has_it, inside, lang_of}
+import tree.arena.{DATA, ELEMENT, FIRST, KIND, MISSING, NAME_AT, NEXT, PARENT, PREV, SPACE, SPACE_AT, TEXT, from, length}
+import tree.walking.{after}
 
 // ================================================================ what is asked
 
@@ -102,6 +106,34 @@ private fn count_of(n: List[Int], parent: Int) -> Int {
     child = n[child + NEXT]
   }
   count
+}
+
+// ================================================================ the shortest way
+
+// Is the program one name, one class or one id, and nothing around it?
+fn is_short(program: List[Int]) -> Bool {
+  program.len() == HEADER + PART + TEST and program[NEEDS] == 0 and program[HEADER + PART] <= CLASS
+}
+
+// The same as `pick` for such a program: no lists to make, nothing to remember.
+// Most of what programs look for is this, in one small element after another.
+fn pick_short(n: List[Int], s: Bytes, more: List[Byte], program: List[Int], words: Bytes, root: Int, one: Bool, any_case: Bool) -> List[Int] {
+  var found: List[Int] = []
+  let op = program[HEADER + PART]
+  let a = program[HEADER + PART + 1]
+  let b = program[HEADER + PART + 2]
+  var node = after(n, root, root)
+  while node != 0 {
+    let what = n[node]
+    if is_element(what) and has_it(n, s, more, words, node, op, op != NAME or what & SPACE == 0 ? a : b, any_case) {
+      found.push(node)
+      if one {
+        break
+      }
+    }
+    node = after(n, node, root)
+  }
+  found
 }
 
 // ================================================================ one way through

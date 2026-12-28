@@ -290,6 +290,22 @@ private fn owns_text(n: List[Int], s: Bytes, more: List[Byte], node: Int, words:
 
 // ================================================================ all the tests of a part
 
+// Does an element have this name, this class or this id?
+@inline
+fn has_it(n: List[Int], s: Bytes, more: List[Byte], words: Bytes, node: Int, op: Int, a: Int, any_case: Bool) -> Bool {
+  if op == NAME {
+    return arena.name(n[node]) == a
+  }
+  let value = attribute(n, node, op == CLASS ? known.CLASS : known.ID)
+  if value == arena.MISSING {
+    return false
+  }
+  if op == CLASS {
+    return is_word_of(s, more, value, words, a, any_case)
+  }
+  compares(EQUALS, s, more, value, words, a, any_case)
+}
+
 // `c` is what's around the element: AT_BITS and the others in program.bx.
 @noinline
 fn fits(n: List[Int], s: Bytes, more: List[Byte], program: List[Int], words: Bytes, part: Int, node: Int, c: List[Int]) -> Bool {
@@ -306,15 +322,7 @@ fn fits(n: List[Int], s: Bytes, more: List[Byte], program: List[Int], words: Byt
         return false
       }
     } else if op == CLASS or op == ID {
-      let value = attribute(n, node, op == CLASS ? known.CLASS : known.ID)
-      if value == arena.MISSING {
-        return false
-      }
-      let any_case = c[AT_QUIRKS] == 2
-      if op == CLASS and not is_word_of(s, more, value, words, a, any_case) {
-        return false
-      }
-      if op == ID and not compares(EQUALS, s, more, value, words, a, any_case) {
+      if not has_it(n, s, more, words, node, op, a, c[AT_QUIRKS] == 2) {
         return false
       }
     } else if op == ANY {

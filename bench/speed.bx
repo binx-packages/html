@@ -1,0 +1,91 @@
+/*
+  What bench/go and bench/rust do too, one line for each: the work, the package,
+  the time, and a count that must be the same.
+
+    binx run speed.bx FOLDER-OF-pages.py
+*/
+
+import fs
+import html
+import os
+import time
+
+let PAGES = ["small", "article", "shop", "table", "mistakes"]
+
+// The best of several times, in microseconds.
+fn timed(what: String, times: Int, work: fn() -> Int) {
+  var best = 1_000_000_000_000
+  var count = 0
+  for _i in 0..times {
+    let start = time.now_ns()
+    count = work()
+    let took = time.now_ns() - start
+    best = took < best ? took : best
+  }
+  print("{what}|html|{best.to_float() / 1000.0}|{count}")
+}
+
+fn main() -> ! {
+  let folder = os.args()[0]
+  var texts: Map[String, String] = {}
+  for name in PAGES {
+    texts[name] = fs.read("{folder}/{name}.html")
+  }
+
+  // ---- reading and writing
+
+  for name in PAGES {
+    let text = texts[name] ?? ""
+    timed("read: {name}", 20, fn() -> Int {
+      let _page = html.parse(text)
+      0
+    })
+  }
+  for name in ["article", "shop", "table"] {
+    let page = html.parse(texts[name] ?? "")
+    timed("write: {name}", 20, fn() -> Int {
+      let _text = page.html()
+      0
+    })
+  }
+
+  // ---- searching
+
+  let shop = html.parse(texts["shop"] ?? "")
+  timed("find `.card`", 50, fn() => shop.pick(".card").len())
+  timed("find `main .card > .card-body a[href]`", 50, fn() => shop.pick("main .card > .card-body a[href]").len())
+  timed("find `div:nth-child(2n+1):not(:last-child)`", 50, fn() => shop.pick("div:nth-child(2n+1):not(:last-child)").len())
+  timed("find `.card:has(button)`", 50, fn() => shop.pick(".card:has(button)").len())
+  let table = html.parse(texts["table"] ?? "")
+  timed("find `tr td:last-child`", 50, fn() => table.pick("tr td:last-child").len())
+
+  // Each card, then what is in it: how a page is mostly read.
+  timed("title, price and link of each card", 20, fn() -> Int {
+    var size = 0
+    for card in shop.pick(".card").nodes() {
+      size += card.pick("h3").text().len() + card.pick(".price").text().len() + (card.pick("a").attr("href") ?? "").len()
+    }
+    size
+  })
+  timed("the first `h1` of a small page, read for it", 50, fn() => html.parse(texts["small"] ?? "").pick("h1").slice(0, 1).text().len())
+
+  // ---- changing
+
+  timed("a class and an attribute on each link, in a copy", 20, fn() -> Int {
+    var page = shop
+    let links = page.pick("a")
+    page.add_class(links, "seen")
+    page.set_attr(links, "rel", "nofollow")
+    links.len()
+  })
+
+  // ---- cleaning
+
+  for name in ["small", "article", "shop", "mistakes"] {
+    let text = texts[name] ?? ""
+    timed("clean: {name}", 20, fn() -> Int {
+      let _left = html.clean(text)
+      0
+    })
+  }
+}
