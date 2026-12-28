@@ -1,0 +1,226 @@
+/*
+  reading/rules_head.bx: what tokens do before <body> starts and after it
+  ends, and inside a <template> or a <frameset>. An inner part of the html
+  package: use `import html`. Plans are explained in plans.bx.
+*/
+
+import reading.plans.{AFTER_BODY, AFTER_FRAMESET, AFTER_HEAD, AGAIN, AT_END, AT_FRAMES_END, BEFORE_HEAD, BEFORE_HTML, ENTER, FRAMES_OK, INITIAL, IN_BODY, IN_COLGROUP, IN_FRAGMENT, IN_FRAMESET, IN_HEAD, IN_NOSCRIPT, IN_ROW, IN_TABLE, IN_TBODY, IN_TEMPLATE, IS_END, IS_OVER, IS_START, LEAVE, MAKE, MARK, NOTHING, NOT_FRAMES, PUT, PUT_ALONE, READ_RAW, READ_SCRIPT, READ_TITLE, RESET, SCRIPTING, STOP, SWAP, TO_HTML, UNDER_HEAD, UNMARK, WRONG, arg, down_to, go}
+import names.known
+import reading.rules_body
+import reading.stack.{html_name, until}
+
+// ================================================================ <head>
+
+// The start tags that <head> holds, wherever they are.
+fn head_start(tag: Int, st: Int) -> Int {
+  if tag == known.SCRIPT {
+    return PUT | READ_SCRIPT
+  }
+  if tag == known.STYLE or tag == known.NOFRAMES {
+    return PUT | READ_RAW
+  }
+  if tag == known.TITLE {
+    return PUT | READ_TITLE
+  }
+  if tag == known.TEMPLATE {
+    return PUT | MARK | NOT_FRAMES | ENTER | go(IN_TEMPLATE)
+  }
+  if tag == known.NOSCRIPT {
+    return st & SCRIPTING != 0 ? PUT | READ_RAW : PUT | go(IN_NOSCRIPT)
+  }
+  PUT_ALONE
+}
+
+fn template_end(stack: List[Int], depth: Int, open: List[Int]) -> Int {
+  if open[known.TEMPLATE] == 0 {
+    return WRONG
+  }
+  down_to(until(stack, depth, known.TEMPLATE)) | UNMARK | LEAVE | RESET
+}
+
+@inline
+private fn for_head(tag: Int) -> Bool {
+  tag < known.KNOWN and known.ON_START[tag] == known.ON_FOR_HEAD
+}
+
+// End tags that a page may have without the start tag that it left out.
+@inline
+private fn opens_body(tag: Int) -> Bool {
+  tag == known.BODY or tag == known.HTML or tag == known.BR
+}
+
+private fn in_head(kind: Int, tag: Int, st: Int, stack: List[Int], depth: Int, open: List[Int]) -> Int {
+  if kind == IS_START {
+    if for_head(tag) or tag == known.NOSCRIPT {
+      return head_start(tag, st)
+    }
+    if tag == known.HEAD {
+      return WRONG
+    }
+  } else if kind == IS_END {
+    if tag == known.HEAD {
+      return down_to(depth - 1) | go(AFTER_HEAD)
+    }
+    if tag == known.TEMPLATE {
+      return template_end(stack, depth, open)
+    }
+    if not opens_body(tag) {
+      return WRONG
+    }
+  }
+  down_to(depth - 1) | go(AFTER_HEAD) | AGAIN
+}
+
+private fn in_noscript(kind: Int, tag: Int, st: Int, depth: Int) -> Int {
+  if kind == IS_START {
+    if tag == known.HEAD or tag == known.NOSCRIPT {
+      return WRONG
+    }
+    if for_head(tag) and tag != known.BASE and tag != known.SCRIPT and tag != known.TEMPLATE and tag != known.TITLE {
+      return head_start(tag, st)
+    }
+  } else if kind == IS_END {
+    if tag == known.NOSCRIPT {
+      return down_to(depth - 1) | go(IN_HEAD)
+    }
+    if tag != known.BR {
+      return WRONG
+    }
+  }
+  down_to(depth - 1) | go(IN_HEAD) | AGAIN | WRONG
+}
+
+private fn after_head(kind: Int, tag: Int, st: Int, stack: List[Int], depth: Int, open: List[Int]) -> Int {
+  if kind == IS_START {
+    if tag == known.BODY {
+      return PUT | NOT_FRAMES | go(IN_BODY)
+    }
+    if tag == known.FRAMESET {
+      return PUT | go(IN_FRAMESET)
+    }
+    if for_head(tag) {
+      return head_start(tag, st) | UNDER_HEAD | WRONG
+    }
+    if tag == known.HEAD {
+      return WRONG
+    }
+  } else if kind == IS_END {
+    if tag == known.TEMPLATE {
+      return template_end(stack, depth, open)
+    }
+    if not opens_body(tag) {
+      return WRONG
+    }
+  }
+  MAKE | arg(known.BODY) | FRAMES_OK | go(IN_BODY) | AGAIN
+}
+
+// ================================================================ everything outside <body>
+
+@noinline
+fn outside(mode: Int, kind: Int, tag: Int, st: Int, stack: List[Int], depth: Int, open: List[Int]) -> Int {
+  if mode == INITIAL {
+    return go(BEFORE_HTML) | AGAIN
+  }
+  if mode == BEFORE_HTML {
+    if kind == IS_START and tag == known.HTML {
+      return PUT | go(BEFORE_HEAD)
+    }
+    if kind == IS_END and tag != known.HEAD and not opens_body(tag) {
+      return WRONG
+    }
+    return MAKE | arg(known.HTML) | go(BEFORE_HEAD) | AGAIN
+  }
+  if kind == IS_START and tag == known.HTML {
+    return open[known.TEMPLATE] == 0 ? TO_HTML | WRONG : WRONG
+  }
+  if mode == BEFORE_HEAD {
+    if kind == IS_START and tag == known.HEAD {
+      return PUT | go(IN_HEAD)
+    }
+    if kind == IS_END and tag != known.HEAD and not opens_body(tag) {
+      return WRONG
+    }
+    return MAKE | arg(known.HEAD) | go(IN_HEAD) | AGAIN
+  }
+  if mode == IN_HEAD {
+    return in_head(kind, tag, st, stack, depth, open)
+  }
+  if mode == IN_NOSCRIPT {
+    return in_noscript(kind, tag, st, depth)
+  }
+  if mode == AFTER_HEAD {
+    return after_head(kind, tag, st, stack, depth, open)
+  }
+  if kind == IS_OVER {
+    return STOP
+  }
+  if mode == AFTER_BODY {
+    if kind == IS_END and tag == known.HTML {
+      return st & IN_FRAGMENT != 0 ? WRONG : go(AT_END)
+    }
+    return go(IN_BODY) | AGAIN | WRONG
+  }
+  if mode == AT_END {
+    return go(IN_BODY) | AGAIN | WRONG
+  }
+  in_frames(mode, kind, tag, st, stack, depth)
+}
+
+private fn in_frames(mode: Int, kind: Int, tag: Int, st: Int, stack: List[Int], depth: Int) -> Int {
+  if kind == IS_START and tag == known.NOFRAMES {
+    return head_start(tag, st)
+  }
+  if mode == IN_FRAMESET {
+    if kind == IS_START and tag == known.FRAMESET {
+      return PUT
+    }
+    if kind == IS_START and tag == known.FRAME {
+      return PUT_ALONE
+    }
+    if kind == IS_END and tag == known.FRAMESET and depth > 1 {
+      if st & IN_FRAGMENT == 0 and html_name(stack[depth - 2]) != known.FRAMESET {
+        return down_to(depth - 1) | go(AFTER_FRAMESET)
+      }
+      return down_to(depth - 1)
+    }
+  } else if mode == AFTER_FRAMESET and kind == IS_END and tag == known.HTML {
+    return go(AT_FRAMES_END)
+  }
+  WRONG
+}
+
+// ================================================================ <template>
+
+fn in_template(kind: Int, tag: Int, st: Int, stack: List[Int], depth: Int, open: List[Int]) -> Int {
+  if kind == IS_OVER {
+    return rules_body.body_over(stack, depth, open)
+  }
+  if kind == IS_END {
+    return tag == known.TEMPLATE ? template_end(stack, depth, open) : WRONG
+  }
+  if kind != IS_START {
+    return NOTHING
+  }
+  if for_head(tag) {
+    return head_start(tag, st)
+  }
+  let mode = if tag == known.TR {
+    IN_TBODY
+  } else if tag == known.TD or tag == known.TH {
+    IN_ROW
+  } else if tag == known.COL {
+    IN_COLGROUP
+  } else if (
+    tag == known.CAPTION
+    or tag == known.COLGROUP
+    or tag == known.TBODY
+    or tag == known.TFOOT
+    or tag == known.THEAD
+  ) {
+    IN_TABLE
+  } else {
+    IN_BODY
+  }
+  SWAP | go(mode) | AGAIN
+}

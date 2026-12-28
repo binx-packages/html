@@ -1,0 +1,279 @@
+/*
+  tree/walking.bx: going from node to node, and the text of what's found. An
+  inner part of the html package: use `import html`.
+
+  A tree may be as deep as somebody wants it: nothing here calls itself.
+*/
+
+import names.known
+import reading.scanning.{is_space}
+import tree.arena.{
+  COUNT,
+  COUNT_AT,
+  DATA,
+  FIRST,
+  KIND,
+  NEXT,
+  PARENT,
+  SPACE,
+  TEXT,
+  end,
+  from,
+  is_element,
+  name,
+}
+
+// ================================================================ steps
+
+// The node after this one in `root`, as the page has them; 0 at the end.
+fn after(n: List[Int], node: Int, root: Int) -> Int {
+  if n[node + FIRST] != 0 {
+    return n[node + FIRST]
+  }
+  beyond(n, node, root)
+}
+
+// The same, leaving out what's in the node.
+fn beyond(n: List[Int], node: Int, root: Int) -> Int {
+  var at = node
+  while at != root and n[at + NEXT] == 0 {
+    at = n[at + PARENT]
+  }
+  at == root ? 0 : n[at + NEXT]
+}
+
+// The element beside this one: `link` is NEXT or PREV. 0 for none.
+fn beside(n: List[Int], node: Int, link: Int) -> Int {
+  var at = n[node + link]
+  while at != 0 and not is_element(n[at]) {
+    at = n[at + link]
+  }
+  at
+}
+
+// ================================================================ lists
+
+// All on one side: `link` is NEXT, PREV or PARENT. Only elements, unless `all`.
+fn along(n: List[Int], start: Int, link: Int, all: Bool) -> List[Int] {
+  var out: List[Int] = []
+  var at = start
+  while at != 0 {
+    if all or is_element(n[at]) {
+      out.push(at)
+    }
+    at = n[at + link]
+  }
+  out
+}
+
+fn elements_in(n: List[Int], root: Int) -> List[Int] {
+  var out: List[Int] = []
+  var at = after(n, root, root)
+  while at != 0 {
+    if is_element(n[at]) {
+      out.push(at)
+    }
+    at = after(n, at, root)
+  }
+  out
+}
+
+fn texts_in(n: List[Int], root: Int) -> List[Int] {
+  var out: List[Int] = []
+  var at = root
+  while true {
+    if n[at] & KIND == TEXT {
+      out.push(at)
+    }
+    at = after(n, at, root)
+    if at == 0 {
+      break
+    }
+  }
+  out
+}
+
+// Is `node` in `root`, or `root` itself?
+fn is_in(n: List[Int], node: Int, root: Int) -> Bool {
+  var at = node
+  while at != root and at != 0 {
+    at = n[at + PARENT]
+  }
+  at == root
+}
+
+// The same numbers in the same order, each only the first time.
+fn unique(some: List[Int]) -> List[Int] {
+  var out: List[Int] = []
+  var places = 16
+  while places < 2 * some.len() {
+    places = places * 2
+  }
+  var table = List.filled(places, -1)
+  for number in some {
+    var slot = ((number *% -7046029254386353131) >> 20) & (places - 1)
+    while table[slot] != -1 and table[slot] != number {
+      slot = (slot + 1) & (places - 1)
+    }
+    if table[slot] == -1 {
+      table[slot] = number
+      out.push(number)
+    }
+  }
+  out
+}
+
+// 1 for each number of `some` that is in `others`, 0 for each that isn't.
+fn among(some: List[Int], others: List[Int]) -> List[Int] {
+  var places = 16
+  while places < 2 * others.len() {
+    places = places * 2
+  }
+  var table = List.filled(places, -1)
+  for number in others {
+    var slot = ((number *% -7046029254386353131) >> 20) & (places - 1)
+    while table[slot] != -1 {
+      slot = (slot + 1) & (places - 1)
+    }
+    table[slot] = number
+  }
+  var out: List[Int] = []
+  for number in some {
+    var slot = ((number *% -7046029254386353131) >> 20) & (places - 1)
+    while table[slot] != -1 and table[slot] != number {
+      slot = (slot + 1) & (places - 1)
+    }
+    out.push(table[slot] == number ? 1 : 0)
+  }
+  out
+}
+
+// ================================================================ attributes
+
+// Where an attribute's value is in the list, or -1.
+fn attribute_at(n: List[Int], node: Int, wanted: Int) -> Int {
+  let data = n[node + DATA]
+  let start = data >> COUNT_AT
+  for i in 0..data & COUNT {
+    if n[start + 2 * i] >> 2 == wanted {
+      return start + 2 * i + 1
+    }
+  }
+  -1
+}
+
+// ================================================================ text
+
+// All the text in a node; only its own, when `own`.
+fn text_in(n: List[Int], s: Bytes, more: List[Byte], root: Int, own: Bool) -> List[Byte] {
+  var out: List[Byte] = []
+  var at = root
+  while true {
+    if n[at] & KIND == TEXT {
+      let ref = n[at + DATA]
+      for i in from(ref)..end(ref) {
+        out.push(ref & 1 == 1 ? more[i] : s.byte(i))
+      }
+    }
+    at = own and at != root ? beyond(n, at, root) : after(n, at, root)
+    if at == 0 {
+      break
+    }
+  }
+  out
+}
+
+// Does what's in this element never show?
+private fn is_unseen(what: Int) -> Bool {
+  let number = name(what)
+  is_element(what) and what & SPACE == 0 and (
+    number == known.SCRIPT
+    or number == known.STYLE
+    or number == known.TEMPLATE
+    or number == known.HEAD
+    or number == known.NOSCRIPT
+    or number == known.TITLE
+  )
+}
+
+// What stands around an element: 2 a line's end, 1 a space, 0 nothing.
+private fn gap(what: Int) -> Int {
+  let number = name(what)
+  if not is_element(what) or what & SPACE != 0 or number >= known.KNOWN {
+    0
+  } else if number == known.TD or number == known.TH {
+    1
+  } else {
+    number == known.BR or known.FLAGS[number] & known.IS_LINES != 0 ? 2 : 0
+  }
+}
+
+/*
+  The text that a reader sees: a line for each block, and for each <br>; spaces
+  made one, unless they're in a <pre>. What's in <script> and <style> is left
+  out, unless that's what is asked for.
+*/
+fn lines_in(n: List[Int], s: Bytes, more: List[Byte], root: Int) -> List[Byte] {
+  var out: List[Byte] = []
+  var pre = 0
+  var spaced = false
+  var line = 0
+  var at = root
+  while at != 0 {
+    let what = n[at]
+    if what & KIND == TEXT {
+      let ref = n[at + DATA]
+      for i in from(ref)..end(ref) {
+        let b = ref & 1 == 1 ? more[i] : s.byte(i)
+        if pre != 0 and b == 10 {
+          out.push(10)
+          line = out.len()
+          spaced = false
+        } else if pre == 0 and is_space(b) {
+          spaced = true
+        } else {
+          if spaced and out.len() > line {
+            out.push(32)
+          }
+          spaced = false
+          out.push(b)
+        }
+      }
+    }
+    let skips = at != root and is_unseen(what)
+    let edge = skips ? 0 : gap(what)
+    if edge == 2 {
+      out.push(10)
+      line = out.len()
+      spaced = false
+    } else if edge == 1 {
+      spaced = true
+    }
+    if pre == 0 and is_element(what) and name(what) == known.PRE {
+      pre = at
+    }
+    if not skips and n[at + FIRST] != 0 {
+      at = n[at + FIRST]
+      continue
+    }
+    while at != root and n[at + NEXT] == 0 {
+      at = n[at + PARENT]
+      if at == pre {
+        pre = 0
+      }
+      let after = gap(n[at])
+      if after == 2 {
+        out.push(10)
+        line = out.len()
+        spaced = false
+      } else if after == 1 {
+        spaced = true
+      }
+    }
+    if at == pre {
+      pre = 0
+    }
+    at = at == root ? 0 : n[at + NEXT]
+  }
+  out
+}

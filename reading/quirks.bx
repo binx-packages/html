@@ -1,0 +1,148 @@
+/*
+  reading/quirks.bx: the doctypes of old pages. An inner part of the html
+  package: use `import html`.
+
+  A page with one of these, or with none, is read as browsers of its time did:
+  a <table> doesn't close the <p> before it.
+*/
+
+let STANDARD = 0
+let LIMITED = 1
+let QUIRKS = 2
+
+// The starts of the public names that mean QUIRKS, in small letters.
+let OLD = """
+  +//silmaril//dtd html pro v0r11 19970101//
+  -//as//dtd html 3.0 aswedit + extensions//
+  -//advasoft ltd//dtd html 3.0 aswedit + extensions//
+  -//ietf//dtd html 2.0 level 1//
+  -//ietf//dtd html 2.0 level 2//
+  -//ietf//dtd html 2.0 strict level 1//
+  -//ietf//dtd html 2.0 strict level 2//
+  -//ietf//dtd html 2.0 strict//
+  -//ietf//dtd html 2.0//
+  -//ietf//dtd html 2.1e//
+  -//ietf//dtd html 3.0//
+  -//ietf//dtd html 3.2 final//
+  -//ietf//dtd html 3.2//
+  -//ietf//dtd html 3//
+  -//ietf//dtd html level 0//
+  -//ietf//dtd html level 1//
+  -//ietf//dtd html level 2//
+  -//ietf//dtd html level 3//
+  -//ietf//dtd html strict level 0//
+  -//ietf//dtd html strict level 1//
+  -//ietf//dtd html strict level 2//
+  -//ietf//dtd html strict level 3//
+  -//ietf//dtd html strict//
+  -//ietf//dtd html//
+  -//metrius//dtd metrius presentational//
+  -//microsoft//dtd internet explorer 2.0 html strict//
+  -//microsoft//dtd internet explorer 2.0 html//
+  -//microsoft//dtd internet explorer 2.0 tables//
+  -//microsoft//dtd internet explorer 3.0 html strict//
+  -//microsoft//dtd internet explorer 3.0 html//
+  -//microsoft//dtd internet explorer 3.0 tables//
+  -//netscape comm. corp.//dtd html//
+  -//netscape comm. corp.//dtd strict html//
+  -//o'reilly and associates//dtd html 2.0//
+  -//o'reilly and associates//dtd html extended 1.0//
+  -//o'reilly and associates//dtd html extended relaxed 1.0//
+  -//sq//dtd html 2.0 hotmetal + extensions//
+  -//softquad software//dtd hotmetal pro 6.0::19990601::extensions to html 4.0//
+  -//softquad//dtd hotmetal pro 4.0::19971010::extensions to html 4.0//
+  -//spyglass//dtd html 2.0 extended//
+  -//sun microsystems corp.//dtd hotjava html//
+  -//sun microsystems corp.//dtd hotjava strict html//
+  -//w3c//dtd html 3 1995-03-24//
+  -//w3c//dtd html 3.2 draft//
+  -//w3c//dtd html 3.2 final//
+  -//w3c//dtd html 3.2//
+  -//w3c//dtd html 3.2s draft//
+  -//w3c//dtd html 4.0 frameset//
+  -//w3c//dtd html 4.0 transitional//
+  -//w3c//dtd html experimental 19960712//
+  -//w3c//dtd html experimental 970421//
+  -//w3c//dtd w3 html//
+  -//w3o//dtd w3 html 3.0//
+  -//webtechs//dtd mozilla html 2.0//
+  -//webtechs//dtd mozilla html//
+
+  """
+
+// Whole names that mean it too.
+let WORD = "html"
+let IBM = "http://www.ibm.com/data/dtd/v11/ibmxhtml1-transitional.dtd"
+let STRICT_3 = "-//w3o//dtd w3 html strict 3.0//en//"
+let TRANSITIONAL_4 = "-/w3c/dtd html 4.0 transitional/en"
+let OLD_4 = "-//w3c//dtd html 4.01 frameset//\n-//w3c//dtd html 4.01 transitional//\n"
+let XHTML_1 = "-//w3c//dtd xhtml 1.0 frameset//\n-//w3c//dtd xhtml 1.0 transitional//\n"
+
+@inline
+private fn lower(b: Int) -> Int {
+  b >= 65 and b <= 90 ? b + 32 : b
+}
+
+// Does the text between two places start with one of the lines of `list`?
+private fn starts_with(more: List[Byte], from: Int, to: Int, list: String) -> Bool {
+  var i = 0
+  while i < list.len() {
+    var k = from
+    while list.byte(i) != 10 and k < to and lower(more[k]) == list.byte(i) {
+      i++
+      k++
+    }
+    if list.byte(i) == 10 {
+      return true
+    }
+    while list.byte(i) != 10 {
+      i++
+    }
+    i++
+  }
+  false
+}
+
+private fn same(more: List[Byte], from: Int, to: Int, text: String) -> Bool {
+  if to - from != text.len() {
+    return false
+  }
+  for i in 0..text.len() {
+    if lower(more[from + i]) != text.byte(i) {
+      return false
+    }
+  }
+  true
+}
+
+/*
+  The kind of page that a doctype announces. Its name and its two addresses
+  are in `more`; an address that isn't there starts at -1.
+*/
+@noinline
+fn kind(more: List[Byte], name: Int, name_end: Int, public: Int, public_end: Int, system: Int, system_end: Int) -> Int {
+  if not same(more, name, name_end, WORD) {
+    return QUIRKS
+  }
+  if system >= 0 and same(more, system, system_end, IBM) {
+    return QUIRKS
+  }
+  if public < 0 {
+    return STANDARD
+  }
+  if (
+    same(more, public, public_end, STRICT_3)
+    or same(more, public, public_end, TRANSITIONAL_4)
+    or same(more, public, public_end, WORD)
+    or starts_with(more, public, public_end, OLD)
+  ) {
+    return QUIRKS
+  }
+  if starts_with(more, public, public_end, OLD_4) {
+    return system < 0 or system == system_end ? QUIRKS : LIMITED
+  }
+  if starts_with(more, public, public_end, XHTML_1) {
+    return LIMITED
+  }
+  STANDARD
+}

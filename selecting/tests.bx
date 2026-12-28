@@ -1,0 +1,394 @@
+/*
+  selecting/tests.bx: does an element fit one part of a selector? An inner part
+  of the html package: use `import html`. program.bx explains the numbers.
+*/
+
+import names.known
+import reading.scanning.{is_space, lower}
+import selecting.program.{
+  ANY,
+  ANY_CASE,
+  AT_BITS,
+  AT_INDEX,
+  AT_INSIDE,
+  AT_LANG,
+  AT_LAST_INDEX,
+  AT_LAST_TYPE,
+  AT_QUIRKS,
+  AT_SCOPE,
+  AT_TYPE,
+  CHECKED,
+  CLASS,
+  DASH,
+  DIFFERS,
+  DISABLED,
+  EMPTY,
+  ENABLED,
+  ENDS,
+  EQUALS,
+  HAS_ATTR,
+  ID,
+  INPUT,
+  IN_LANG,
+  LINK,
+  NAME,
+  NO,
+  NTH,
+  NTH_LAST,
+  NTH_LAST_TYPE,
+  NTH_TYPE,
+  OWN_TEXT,
+  ROOT,
+  SCOPE,
+  STARTS,
+  TEST,
+  WORD,
+}
+import tree.arena
+
+// ================================================================ texts
+
+@inline
+private fn byte_at(s: Bytes, more: List[Byte], ref: Int, i: Int) -> Int {
+  ref & 1 == 1 ? more[(ref >> 31) + i] : s.byte((ref >> 31) + i)
+}
+
+// Is the word `w` at this place of the text `ref`?
+private fn is_at(s: Bytes, more: List[Byte], ref: Int, place: Int, words: Bytes, w: Int, any_case: Bool) -> Bool {
+  let size = arena.length(w)
+  if place < 0 or place + size > arena.length(ref) {
+    return false
+  }
+  let start = arena.from(w)
+  for i in 0..size {
+    let a = byte_at(s, more, ref, place + i)
+    let b = words.byte(start + i)
+    if a != b and not (any_case and lower(a) == lower(b)) {
+      return false
+    }
+  }
+  true
+}
+
+// Is it one of the words, with spaces between them, of `ref`?
+private fn is_word_of(s: Bytes, more: List[Byte], ref: Int, words: Bytes, w: Int, any_case: Bool) -> Bool {
+  let size = arena.length(ref)
+  let wanted = arena.length(w)
+  var i = 0
+  while i < size {
+    while i < size and is_space(byte_at(s, more, ref, i)) {
+      i++
+    }
+    let start = i
+    while i < size and not is_space(byte_at(s, more, ref, i)) {
+      i++
+    }
+    if i - start == wanted and wanted > 0 and is_at(s, more, ref, start, words, w, any_case) {
+      return true
+    }
+  }
+  false
+}
+
+private fn holds(s: Bytes, more: List[Byte], ref: Int, words: Bytes, w: Int, any_case: Bool) -> Bool {
+  for place in 0..arena.length(ref) - arena.length(w) + 1 {
+    if is_at(s, more, ref, place, words, w, any_case) {
+      return true
+    }
+  }
+  false
+}
+
+// The text of `ref` against a word, as an attribute test asks it.
+private fn compares(op: Int, s: Bytes, more: List[Byte], ref: Int, words: Bytes, w: Int, any_case: Bool) -> Bool {
+  let size = arena.length(w)
+  if op == EQUALS {
+    return arena.length(ref) == size and is_at(s, more, ref, 0, words, w, any_case)
+  }
+  if op == WORD {
+    return is_word_of(s, more, ref, words, w, any_case)
+  }
+  if op == DASH {
+    let longer = arena.length(ref) > size and byte_at(s, more, ref, size) == 45
+    return (arena.length(ref) == size or longer) and is_at(s, more, ref, 0, words, w, any_case)
+  }
+  if size == 0 {
+    return false
+  }
+  if op == STARTS {
+    is_at(s, more, ref, 0, words, w, any_case)
+  } else if op == ENDS {
+    is_at(s, more, ref, arena.length(ref) - size, words, w, any_case)
+  } else {
+    holds(s, more, ref, words, w, any_case)
+  }
+}
+
+// ================================================================ attributes
+
+// The ref of an attribute's value, or MISSING.
+fn attribute(n: List[Int], node: Int, name: Int) -> Int {
+  let data = n[node + arena.DATA]
+  let start = data >> arena.COUNT_AT
+  for i in 0..data & arena.COUNT {
+    if n[start + 2 * i] >> 2 == name {
+      return n[start + 2 * i + 1]
+    }
+  }
+  arena.MISSING
+}
+
+// The language that an element says it's in, or the one around it.
+fn lang_of(n: List[Int], node: Int, around: Int) -> Int {
+  let own = attribute(n, node, known.LANG)
+  own == arena.MISSING ? around : own
+}
+
+/*
+  For what is in an element: 1 when it's in a disabled <fieldset>, 2 when the
+  element is one. The first <legend> of a disabled one works all the same.
+*/
+fn inside(n: List[Int], node: Int, around: Int) -> Int {
+  let is_in = is_disabled_by(n, node, around) ? 1 : 0
+  let fieldset = arena.name(n[node]) == known.FIELDSET and is_html(n[node])
+  if fieldset and attribute(n, node, known.DISABLED) != arena.MISSING {
+    return is_in | 2
+  }
+  is_in
+}
+
+private fn is_disabled_by(n: List[Int], node: Int, around: Int) -> Bool {
+  if around & 1 == 1 {
+    return true
+  }
+  if around & 2 == 0 {
+    return false
+  }
+  if arena.name(n[node]) != known.LEGEND {
+    return true
+  }
+  var before = n[node + arena.PREV]
+  while before != 0 and arena.name(n[before]) != known.LEGEND {
+    before = n[before + arena.PREV]
+  }
+  before != 0
+}
+
+// ================================================================ a few states
+
+@inline
+private fn is_html(what: Int) -> Bool {
+  what & arena.SPACE == 0
+}
+
+private fn can_be_disabled(name: Int) -> Bool {
+  (
+    name == known.INPUT
+    or name == known.BUTTON
+    or name == known.SELECT
+    or name == known.TEXTAREA
+    or name == known.OPTION
+    or name == known.OPTGROUP
+    or name == known.FIELDSET
+  )
+}
+
+private fn is_disabled(n: List[Int], node: Int, around: Int) -> Bool {
+  let name = arena.name(n[node])
+  if attribute(n, node, known.DISABLED) != arena.MISSING {
+    return true
+  }
+  if name == known.OPTION {
+    let parent = n[node + arena.PARENT]
+    return arena.name(n[parent]) == known.OPTGROUP and attribute(n, parent, known.DISABLED) != arena.MISSING
+  }
+  name != known.OPTGROUP and is_disabled_by(n, node, around)
+}
+
+private fn is_checked(n: List[Int], s: Bytes, more: List[Byte], node: Int) -> Bool {
+  let name = arena.name(n[node])
+  if name == known.OPTION {
+    return attribute(n, node, known.SELECTED) != arena.MISSING
+  }
+  if name != known.INPUT or attribute(n, node, known.CHECKED) == arena.MISSING {
+    return false
+  }
+  let kind = attribute(n, node, known.TYPE)
+  kind != arena.MISSING and (says(s, more, kind, "checkbox") or says(s, more, kind, "radio"))
+}
+
+private fn says(s: Bytes, more: List[Byte], ref: Int, word: String) -> Bool {
+  if arena.length(ref) != word.len() {
+    return false
+  }
+  for i in 0..word.len() {
+    if lower(byte_at(s, more, ref, i)) != word.byte(i) {
+      return false
+    }
+  }
+  true
+}
+
+private fn is_empty(n: List[Int], node: Int) -> Bool {
+  var child = n[node + arena.FIRST]
+  while child != 0 {
+    let kind = n[child] & arena.KIND
+    if kind == arena.ELEMENT or (kind == arena.TEXT and arena.length(n[child + arena.DATA]) > 0) {
+      return false
+    }
+    child = n[child + arena.NEXT]
+  }
+  true
+}
+
+// Does a step land on `index`, for `an+b`?
+fn is_step(index: Int, a: Int, b: Int) -> Bool {
+  let left = index - b
+  a == 0 ? left == 0 : left % a == 0 and left / a >= 0
+}
+
+/*
+  Is the word in an element's own text, its parts joined? A place that starts
+  well is followed over the parts, so nothing is copied.
+*/
+private fn owns_text(n: List[Int], s: Bytes, more: List[Byte], node: Int, words: Bytes, w: Int, any_case: Bool) -> Bool {
+  let start = arena.from(w)
+  let size = arena.length(w)
+  if size == 0 {
+    return true
+  }
+  var part = n[node + arena.FIRST]
+  while part != 0 {
+    let ref = n[part + arena.DATA]
+    let long = n[part] & arena.KIND == arena.TEXT ? arena.length(ref) : 0
+    for i in 0..long {
+      var same = 0
+      var p = part
+      var k = i
+      while same < size and p != 0 {
+        if n[p] & arena.KIND != arena.TEXT or k >= arena.length(n[p + arena.DATA]) {
+          p = n[p + arena.NEXT]
+          k = 0
+          continue
+        }
+        let x = byte_at(s, more, n[p + arena.DATA], k)
+        let y = words.byte(start + same)
+        if x != y and not (any_case and lower(x) == lower(y)) {
+          break
+        }
+        same++
+        k++
+      }
+      if same == size {
+        return true
+      }
+    }
+    part = n[part + arena.NEXT]
+  }
+  false
+}
+
+// ================================================================ all the tests of a part
+
+// `c` is what's around the element: AT_BITS and the others in program.bx.
+@noinline
+fn fits(n: List[Int], s: Bytes, more: List[Byte], program: List[Int], words: Bytes, part: Int, node: Int, c: List[Int]) -> Bool {
+  let what = n[node]
+  var t = program[part + 2]
+  let end = program[part + 3]
+  while t < end {
+    let op = program[t]
+    let a = program[t + 1]
+    let b = program[t + 2]
+    t += TEST
+    if op == NAME {
+      if arena.name(what) != (is_html(what) ? a : b) {
+        return false
+      }
+    } else if op == CLASS or op == ID {
+      let value = attribute(n, node, op == CLASS ? known.CLASS : known.ID)
+      if value == arena.MISSING {
+        return false
+      }
+      let any_case = c[AT_QUIRKS] == 2
+      if op == CLASS and not is_word_of(s, more, value, words, a, any_case) {
+        return false
+      }
+      if op == ID and not compares(EQUALS, s, more, value, words, a, any_case) {
+        return false
+      }
+    } else if op == ANY {
+      if c[AT_BITS] & a == 0 {
+        return false
+      }
+    } else if op == NO {
+      if c[AT_BITS] & a != 0 {
+        return false
+      }
+    } else if op & 63 <= DIFFERS {
+      let value = attribute(n, node, is_html(what) ? a & 4294967295 : a >> 32)
+      if value == arena.MISSING {
+        if op & 63 != DIFFERS {
+          return false
+        }
+      } else if op == HAS_ATTR {
+        continue
+      } else if op & 63 == DIFFERS {
+        if compares(EQUALS, s, more, value, words, b, op & ANY_CASE != 0) {
+          return false
+        }
+      } else if not compares(op & 63, s, more, value, words, b, op & ANY_CASE != 0) {
+        return false
+      }
+    } else if op <= NTH_LAST_TYPE {
+      let index = if op == NTH {
+        c[AT_INDEX]
+      } else if op == NTH_LAST {
+        c[AT_LAST_INDEX]
+      } else if op == NTH_TYPE {
+        c[AT_TYPE]
+      } else {
+        c[AT_LAST_TYPE]
+      }
+      if not is_step(index, a, b) {
+        return false
+      }
+    } else if not is_so(op & 63, n, s, more, words, a, node, c) {
+      return false
+    }
+  }
+  true
+}
+
+@noinline
+private fn is_so(op: Int, n: List[Int], s: Bytes, more: List[Byte], words: Bytes, a: Int, node: Int, c: List[Int]) -> Bool {
+  let name = is_html(n[node]) ? arena.name(n[node]) : 0
+  if op == SCOPE and c[AT_SCOPE] != 0 {
+    return node == c[AT_SCOPE]
+  }
+  if op == ROOT or op == SCOPE {
+    return n[n[node + arena.PARENT]] & arena.KIND == arena.PAGE
+  }
+  if op == EMPTY {
+    return is_empty(n, node)
+  }
+  if op == CHECKED {
+    return is_checked(n, s, more, node)
+  }
+  if op == DISABLED {
+    return can_be_disabled(name) and is_disabled(n, node, c[AT_INSIDE])
+  }
+  if op == ENABLED {
+    return can_be_disabled(name) and not is_disabled(n, node, c[AT_INSIDE])
+  }
+  if op == LINK {
+    return (name == known.A or name == known.AREA) and attribute(n, node, known.HREF) != arena.MISSING
+  }
+  if op == INPUT {
+    return name == known.INPUT or name == known.SELECT or name == known.TEXTAREA or name == known.BUTTON
+  }
+  if op == IN_LANG {
+    return c[AT_LANG] != arena.MISSING and compares(DASH, s, more, c[AT_LANG], words, a >> 1 << 1, true)
+  }
+  op == OWN_TEXT and owns_text(n, s, more, node, words, a >> 1 << 1, a & 1 == 1)
+}

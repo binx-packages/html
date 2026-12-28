@@ -1,0 +1,422 @@
+/*
+  tree/page.bx: a page in memory. An inner part of the html package: use
+  `import html`.
+
+  `nodes` is laid out as arena.bx says. Texts are refs to `source` or `more`.
+  Copying a Page is cheap: its lists are shared until one of the two changes.
+*/
+
+import crypto
+import names.known
+import reading.building.{AT_HEADS, AT_MORE, AT_NAMES, QUIRKINESS, build, more_of}
+import reading.scanning.{known_name, name_hash, own_hash}
+import tree.arena.{
+  COUNT,
+  COUNT_AT,
+  DATA,
+  DOCTYPE,
+  FIRST,
+  HOLDS_HTML,
+  INSTRUCTION,
+  KIND,
+  LAST,
+  MISSING,
+  MOST,
+  NAME_AT,
+  NEXT,
+  PARENT,
+  PLACE,
+  PREV,
+  SHARED,
+  SPACE,
+  TEXT,
+  WIDTH,
+  end,
+  from,
+  is_element,
+  length,
+
+  ref,
+}
+import tree.walking.{attribute_at}
+
+type Page {
+  source: Bytes
+  nodes: List[Int]
+  more: List[Byte]
+
+  // The names that aren't in names/known.bx, three numbers for each: a hash, a
+  // ref, and the next one of the same place in `heads`.
+  names: List[Int]
+  heads: List[Int]
+  quirks: Int
+
+  // A number that no other page has.
+  key: Int
+
+  // What the last change made, and copied: a `var fn` gives nothing back.
+  made: Int = 0
+  kept: Int = 0
+
+  // The text of a ref; "" for one that is missing.
+  fn text(self, place: Int) -> String {
+    text_of(self.source, self.more, place)
+  }
+
+  // The name with this number.
+  fn name(self, number: Int) -> String {
+    if number < known.KNOWN {
+      return known_text(number)
+    }
+    self.text(self.names[3 * (number - known.KNOWN) + 4])
+  }
+
+  // The number of a name, exactly as written, or -1 when nothing here has it.
+  fn number(self, name: String) -> Int {
+    let s = name.to_bytes()
+    let known_one = known_number(s)
+    known_one > 0 ? known_one : own_number(self.names, self.heads, self.more, s, own_hash(s, 0, s.len(), self.key))
+  }
+
+  // The same, giving it a number when it has none.
+  var fn add_name(self, name: String) {
+    if self.number(name) >= 0 {
+      return
+    }
+    let s = name.to_bytes()
+    let hash = own_hash(s, 0, s.len(), self.key)
+    let slot = hash & (self.heads.len() - 1)
+    let start = self.more.len()
+    self.more.append(s)
+    self.names.push(hash)
+    self.names.push(ref(start, self.more.len(), 1))
+    self.names.push(self.heads[slot])
+    self.heads[slot] = self.names.len() / 3 - 1
+  }
+
+  // ================================================================ changes
+
+  // A new node that hangs nowhere yet; `made` is its number.
+  var fn make(self, what: Int, data: Int, place: Int) {
+    self.made = self.nodes.len()
+    for number in [what, 0, 0, 0, 0, 0, data, place] {
+      self.nodes.push(number)
+    }
+  }
+
+  var fn make_text(self, text: String) {
+    let start = self.more.len()
+    self.more.append(text.to_bytes())
+    self.make(TEXT, ref(start, self.more.len(), 1), -1)
+  }
+
+  // Another text for a text node.
+  var fn set_data(self, node: Int, text: String) {
+    let start = self.more.len()
+    self.more.append(text.to_bytes())
+    self.nodes[node + DATA] = ref(start, self.more.len(), 1)
+  }
+
+  // Another name for an element.
+  var fn rename(self, node: Int, name: String) {
+    self.add_name(name)
+    let marks = self.nodes[node] & (1 << NAME_AT) - 1 & ~HOLDS_HTML
+    self.nodes[node] = self.number(name) << NAME_AT | marks
+  }
+
+  // Takes a node out of where it is, with all that's in it.
+  var fn take(self, node: Int) {
+    let parent = self.nodes[node + PARENT]
+    let prev = self.nodes[node + PREV]
+    let next = self.nodes[node + NEXT]
+    if prev != 0 {
+      self.nodes[prev + NEXT] = next
+    } else if self.nodes[parent + FIRST] == node {
+      self.nodes[parent + FIRST] = next
+    }
+    if next != 0 {
+      self.nodes[next + PREV] = prev
+    } else if self.nodes[parent + LAST] == node {
+      self.nodes[parent + LAST] = prev
+    }
+    self.nodes[node + PARENT] = 0
+    self.nodes[node + PREV] = 0
+    self.nodes[node + NEXT] = 0
+  }
+
+  // Hangs a node that hangs nowhere: before another in `into`, or last (0).
+  var fn put(self, node: Int, into: Int, before: Int) {
+    let prev = before == 0 ? self.nodes[into + LAST] : self.nodes[before + PREV]
+    self.nodes[node + PARENT] = into
+    self.nodes[node + PREV] = prev
+    self.nodes[node + NEXT] = before
+    if prev == 0 {
+      self.nodes[into + FIRST] = node
+    } else {
+      self.nodes[prev + NEXT] = node
+    }
+    if before == 0 {
+      self.nodes[into + LAST] = node
+    } else {
+      self.nodes[before + PREV] = node
+    }
+  }
+
+  // Takes out all that's in a node.
+  var fn empty(self, node: Int) {
+    var child = self.nodes[node + FIRST]
+    while child != 0 {
+      let next = self.nodes[child + NEXT]
+      self.nodes[child + PARENT] = 0
+      self.nodes[child + PREV] = 0
+      self.nodes[child + NEXT] = 0
+      child = next
+    }
+    self.nodes[node + FIRST] = 0
+    self.nodes[node + LAST] = 0
+  }
+
+  // Another place for an element's attributes, with room for one more: they may
+  // be another's too, and there is no room where they are.
+  private var fn move_attributes(self, node: Int, extra: Int) {
+    let data = self.nodes[node + DATA]
+    let start = self.nodes.len()
+    for i in 0..2 * (data & COUNT) {
+      self.nodes.push(self.nodes[(data >> COUNT_AT) + i])
+    }
+    for _i in 0..2 * extra {
+      self.nodes.push(0)
+    }
+    self.nodes[node + DATA] = start << COUNT_AT | (data & COUNT) + extra
+    self.nodes[node] = self.nodes[node] & ~SHARED
+  }
+
+  var fn set_attribute(self, node: Int, name: String, value: String) {
+    self.add_name(name)
+    let number = self.number(name)
+    let start = self.more.len()
+    self.more.append(value.to_bytes())
+    let text = ref(start, self.more.len(), 1)
+    var at = attribute_at(self.nodes, node, number)
+    if at < 0 {
+      self.move_attributes(node, 1)
+      at = (self.nodes[node + DATA] >> COUNT_AT) + 2 * (self.nodes[node + DATA] & COUNT) - 1
+      self.nodes[at - 1] = number << 2
+    } else if self.nodes[node] & SHARED != 0 {
+      self.move_attributes(node, 0)
+      at = attribute_at(self.nodes, node, number)
+    }
+    self.nodes[at] = text
+  }
+
+  var fn drop_attribute(self, node: Int, number: Int) {
+    if number < 0 or attribute_at(self.nodes, node, number) < 0 {
+      return
+    }
+    if self.nodes[node] & SHARED != 0 {
+      self.move_attributes(node, 0)
+    }
+    let at = attribute_at(self.nodes, node, number)
+    let data = self.nodes[node + DATA]
+    for i in at - 1..(data >> COUNT_AT) + 2 * (data & COUNT) - 2 {
+      self.nodes[i] = self.nodes[i + 2]
+    }
+    self.nodes[node + DATA] = data - 1
+  }
+
+  /*
+    A copy of a node of any page, with all that's in it: `made`. Texts and names
+    are copied too, so that nothing of the other page is needed.
+  */
+  var fn copy(self, other: Page, root: Int) {
+    let start = self.nodes.len()
+    var from_node = root
+    var into = 0
+    while true {
+      let what = other.nodes[from_node]
+      let place = other.nodes[from_node + PLACE]
+      if is_element(what) {
+        self.copy_element(other, from_node)
+      } else {
+        self.keep(other, other.nodes[from_node + DATA])
+        let data = self.kept
+        if what & KIND == INSTRUCTION {
+          self.keep(other, place)
+        } else if what & KIND == DOCTYPE {
+          let addresses = self.nodes.len()
+          self.nodes.push(other.nodes[place])
+          self.nodes.push(data)
+          for part in 2..4 {
+            self.keep(other, other.nodes[place + part])
+            self.nodes.push(self.kept)
+          }
+          self.kept = addresses
+        } else {
+          self.kept = -1
+        }
+        self.make(what, data, self.kept)
+      }
+      let now = self.made
+      if from_node != root {
+        self.put(now, into, 0)
+      }
+      if other.nodes[from_node + FIRST] != 0 {
+        into = now
+        from_node = other.nodes[from_node + FIRST]
+        continue
+      }
+      while from_node != root and other.nodes[from_node + NEXT] == 0 {
+        from_node = other.nodes[from_node + PARENT]
+        into = self.nodes[into + PARENT]
+      }
+      if from_node == root {
+        break
+      }
+      from_node = other.nodes[from_node + NEXT]
+    }
+    // A doctype has its addresses before it.
+    self.made = other.nodes[root] & KIND == DOCTYPE ? self.made : start
+  }
+
+  // Copies a text of another page: `kept` is its ref here.
+  private var fn keep(self, other: Page, text: Int) {
+    if text == MISSING {
+      self.kept = MISSING
+      return
+    }
+    let start = self.more.len()
+    if text & 1 == 0 {
+      self.more.append(other.source.slice(from(text), end(text)))
+    } else {
+      self.more.append(part_of(other.more, from(text), end(text)).to_bytes())
+    }
+    self.kept = ref(start, self.more.len(), 1)
+  }
+
+  private var fn keep_name(self, other: Page, number: Int) {
+    if number < known.KNOWN {
+      self.kept = number
+      return
+    }
+    let name = other.name(number)
+    self.add_name(name)
+    self.kept = self.number(name)
+  }
+
+  private var fn copy_element(self, other: Page, node: Int) {
+    let what = other.nodes[node]
+    self.keep_name(other, what >> NAME_AT)
+    let marks = what & (KIND | SPACE | HOLDS_HTML)
+    self.make(self.kept << NAME_AT | marks, (self.nodes.len() + WIDTH) << COUNT_AT, -1)
+    let made = self.made
+    let data = other.nodes[node + DATA]
+    for i in 0..data & COUNT {
+      let at = (data >> COUNT_AT) + 2 * i
+      self.keep_name(other, other.nodes[at] >> 2)
+      let key = self.kept << 2 | other.nodes[at] & 3
+      self.keep(other, other.nodes[at + 1])
+      self.nodes.push(key)
+      self.nodes.push(self.kept)
+    }
+    self.nodes[made + DATA] = self.nodes[made + DATA] | data & COUNT
+  }
+}
+
+// The number of a known name, capitals as written; 0 for another.
+fn known_number(s: Bytes) -> Int {
+  let number = known_name(s, 0, s.len(), name_hash(s))
+  if number == 0 or is_written(s, number) {
+    return number
+  }
+  // In <svg> and <math>, some have capitals: `viewBox`.
+  for other in [known.SVG_TAGS[number], known.SVG_ATTRIBUTES[number], known.DEFINITIONURL_CAMEL] {
+    if is_written(s, other) {
+      return other
+    }
+  }
+  0
+}
+
+private fn is_written(s: Bytes, number: Int) -> Bool {
+  let start = known.STARTS[number]
+  if known.STARTS[number + 1] - start - 1 != s.len() {
+    return false
+  }
+  for i in 0..s.len() {
+    if known.NAMES.byte(start + i) != s.byte(i) {
+      return false
+    }
+  }
+  true
+}
+
+private fn own_number(names: List[Int], heads: List[Int], more: List[Byte], s: Bytes, hash: Int) -> Int {
+  var k = heads[hash & (heads.len() - 1)]
+  while k != 0 {
+    let own = names[3 * k + 1]
+    if names[3 * k] == hash and length(own) == s.len() {
+      var i = 0
+      while i < s.len() and more[from(own) + i] == s.byte(i) {
+        i++
+      }
+      if i == s.len() {
+        return known.KNOWN + k - 1
+      }
+    }
+    k = names[3 * k + 2]
+  }
+  -1
+}
+
+private fn part_of(more: List[Byte], start: Int, to: Int) -> List[Byte] {
+  var out: List[Byte] = List.filled(to - start, 0)
+  for i in start..to {
+    out[i - start] = more[i]
+  }
+  out
+}
+
+// Texts are cut from texts, at letters: what's cut is UTF-8 again.
+fn text_of(source: Bytes, more: List[Byte], place: Int) -> String {
+  if place == MISSING or length(place) == 0 {
+    return ""
+  }
+  let start = from(place)
+  if place & 1 == 0 {
+    return source.slice(start, start + length(place)).to_string() ?? ""
+  }
+  part_of(more, start, start + length(place)).to_bytes().to_string() ?? ""
+}
+
+fn known_text(number: Int) -> String {
+  known.NAMES.slice(known.STARTS[number], known.STARTS[number + 1] - 1)
+}
+
+/*
+  Reads a source with these settings (building.bx says which there are). The
+  settings' seed is filled in here.
+*/
+fn read(text: String, settings: List[Int]) -> Page {
+  var source = text
+  if source.contains("\r") {
+    source = source.replace("\r\n", "\n").replace("\r", "\n")
+  }
+  var bytes = source.to_bytes()
+  if bytes.len() > MOST {
+    bytes = bytes.slice(0, MOST)
+  }
+  var set = settings
+  let key = crypto.random_bytes(8).int64_le(0)
+  set[6] = key
+  let nodes = build(bytes, set)
+  let size = nodes.len()
+  Page(
+    source: bytes,
+    more: more_of(nodes),
+    names: nodes.slice(nodes[size - AT_NAMES], nodes[size - AT_HEADS]),
+    heads: nodes.slice(nodes[size - AT_HEADS], nodes[size - AT_MORE]),
+    quirks: nodes[size - QUIRKINESS],
+    key: key,
+    nodes: nodes.slice(0, nodes[size - AT_NAMES]),
+  )
+}

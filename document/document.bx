@@ -1,0 +1,557 @@
+/*
+  document/document.bx: a page to search and to change. An inner part of the
+  html package: use `import html`.
+*/
+
+import document.node.{Node, Nodes, sure, words_of}
+import document.selection.{Selection}
+import names.known
+import reading.building
+import reading.scanning.{is_letter}
+import tree.arena
+import tree.page.{Page, known_number, read}
+import tree.walking.{along, is_in}
+
+// ================================================================ settings
+
+// How browsers draw a page, by its doctype: as the standard says, or with the
+// mistakes of 1998 that old pages count on.
+enum Mode {
+  Standard = "no-quirks"
+  Almost = "limited-quirks"
+  Old = "quirks"
+}
+
+type Options {
+  // Read the page as a browser that runs scripts does: what's in <noscript> is
+  // text then, and not part of the page.
+  scripts: Bool = false
+
+  // How deep elements go into each other: what's deeper goes beside. Browsers
+  // stop at 512 too.
+  max_depth: Int = 512
+
+  // How often formatting that nobody closed, as in `<b><p><p><p>`, is opened
+  // again in all: a page of a kilobyte could ask for millions.
+  max_reopened: Int = 100_000
+
+  fn settings(self) -> List[Int] {
+    var set = List.filled(building.SETTINGS, 0)
+    set[building.WITH_SCRIPTS] = self.scripts ? 1 : 0
+    set[building.AROUND] = -1
+    set[building.MAX_DEPTH] = self.max_depth < 8 ? 8 : self.max_depth
+    set[building.MAX_REOPENED] = self.max_reopened
+    set
+  }
+}
+
+// ================================================================ where to put things
+
+// Beside a node, or in it.
+enum Place {
+  Before
+  First
+  Last
+  After
+  Instead
+}
+
+// ================================================================ a page
+
+type Document {
+  page: Page
+  options: Options
+
+  // ================================================================ parts of it
+
+  // The page as a node: everything is in it.
+  fn whole(self) -> Node {
+    Node(self.page, 0)
+  }
+
+  // The outermost element: <html>, or the first one of a piece of a page.
+  fn root(self) -> Node? {
+    self.whole().children().first()
+  }
+
+  fn head(self) -> Node? {
+    self.part(known.HEAD)
+  }
+
+  fn body(self) -> Node? {
+    self.part(known.BODY)
+  }
+
+  private fn part(self, wanted: Int) -> Node? {
+    for root in self.whole().children() {
+      for node in root.children() {
+        if arena.name(self.page.nodes[node.id]) == wanted {
+          return node
+        }
+      }
+    }
+    none
+  }
+
+  // What <title> says, in one line; "" without one.
+  fn title(self) -> String {
+    match self.find("title") {
+      some(node) -> node.words()
+      none -> ""
+    }
+  }
+
+  fn mode(self) -> Mode {
+    match self.page.quirks {
+      1 -> Almost
+      2 -> Old
+      _ -> Standard
+    }
+  }
+
+  // ================================================================ searching
+
+  // The first element that a CSS selector picks.
+  @code(css)
+  fn find(self, css: String) -> Node? {
+    self.whole().first_of(sure(css))
+  }
+
+  // All of them.
+  @code(css)
+  fn find_all(self, css: String) -> List[Node] {
+    self.pick(css).nodes()
+  }
+
+  // The same as one thing, to filter and to change.
+  @code(css)
+  fn pick(self, css: String) -> Selection {
+    self.some([0]).found_in(sure(css))
+  }
+
+  private fn some(self, ids: List[Int]) -> Selection {
+    Selection(self.page, ids)
+  }
+
+  // ================================================================ what it says
+
+  fn text(self) -> String {
+    self.whole().text()
+  }
+
+  // The text as a reader sees it: a line for each paragraph, title and item.
+  fn lines(self) -> List[String] {
+    self.whole().lines()
+  }
+
+  fn words(self) -> String {
+    self.whole().words()
+  }
+
+  // All of it as HTML.
+  @trusted(html)
+  fn html(self) -> String {
+    self.whole().html()
+  }
+
+  // The same for a person to read: a line for each block, two spaces for each
+  // level.
+  @trusted(html)
+  fn readable(self) -> String {
+    self.whole().readable()
+  }
+
+  // ================================================================ attributes
+
+  // The numbers of the nodes to change, after a look at where they're from.
+  private fn mine(self, some: Nodes) -> List[Int] {
+    if some.key() != self.page.key {
+      panic("html: these nodes are of another page: `page.copy(...)` takes them over")
+    }
+    some.ids()
+  }
+
+  private fn is_element(self, id: Int) -> Bool {
+    arena.is_element(self.page.nodes[id])
+  }
+
+  // A name as an element has it: HTML's have no capitals.
+  private fn name_for(self, id: Int, name: String) -> String {
+    if name == "" or not can_be_attribute(name) {
+      panic("html: `{name}` can't be an attribute's name")
+    }
+    self.page.nodes[id] & arena.SPACE == 0 ? name.lower() : name
+  }
+
+  var fn set_attr(self, some: Nodes, name: String, value: String) {
+    for id in self.mine(some) {
+      if self.is_element(id) {
+        self.page.set_attribute(id, self.name_for(id, name), value)
+      }
+    }
+  }
+
+  var fn remove_attr(self, some: Nodes, name: String) {
+    for id in self.mine(some) {
+      if self.is_element(id) {
+        self.page.drop_attribute(id, self.page.number(self.name_for(id, name)))
+      }
+    }
+  }
+
+  // Each of the classes in `names` that isn't there yet: "big red".
+  var fn add_class(self, some: Nodes, names: String) {
+    self.change_classes(some, names, true, false)
+  }
+
+  var fn remove_class(self, some: Nodes, names: String) {
+    self.change_classes(some, names, false, true)
+  }
+
+  // Adds each that isn't there, and removes each that is.
+  var fn toggle_class(self, some: Nodes, names: String) {
+    self.change_classes(some, names, true, true)
+  }
+
+  private var fn change_classes(self, some: Nodes, names: String, add: Bool, remove: Bool) {
+    let wanted = words_of(names)
+    for id in self.mine(some) {
+      if self.is_element(id) {
+        let had = Node(self.page, id).classes()
+        var now: List[String] = []
+        for word in had {
+          if not (remove and wanted.contains(word)) {
+            now.push(word)
+          }
+        }
+        for word in wanted {
+          if add and not had.contains(word) and not now.contains(word) {
+            now.push(word)
+          }
+        }
+        if now.len() == 0 and had.len() > 0 {
+          self.page.drop_attribute(id, known.CLASS)
+        } else if now != had {
+          self.page.set_attribute(id, "class", now.join(" "))
+        }
+      }
+    }
+  }
+
+  // Another name for an element, with all it has: <b> to <strong>.
+  var fn rename(self, some: Nodes, name: String) {
+    if name == "" or not can_be_element(name) {
+      panic("html: `{name}` can't be an element's name")
+    }
+    for id in self.mine(some) {
+      if self.is_element(id) {
+        self.page.rename(id, name.lower())
+      }
+    }
+  }
+
+  // ================================================================ what's in them
+
+  // A text instead of what's in them: `<` and `&` in it are letters.
+  var fn set_text(self, some: Nodes, text: String) {
+    for id in self.mine(some) {
+      let kind = self.page.nodes[id] & arena.KIND
+      if kind == arena.TEXT {
+        self.page.set_data(id, text)
+      } else if kind == arena.ELEMENT {
+        self.page.empty(id)
+        self.page.make_text(text)
+        self.page.put(self.page.made, id, 0)
+      }
+    }
+  }
+
+  // HTML instead of what's in them.
+  @html(html)
+  var fn set_html(self, some: Nodes, html: String) {
+    for id in self.mine(some) {
+      if self.is_element(id) {
+        self.page.empty(id)
+      }
+    }
+    self.insert(some, Last, html)
+  }
+
+  var fn empty(self, some: Nodes) {
+    for id in self.mine(some) {
+      if self.is_element(id) {
+        self.page.empty(id)
+      }
+    }
+  }
+
+  // Takes them out of the page, with all that's in them.
+  var fn remove(self, some: Nodes) {
+    for id in self.mine(some) {
+      if id != 0 {
+        self.page.take(id)
+      }
+    }
+  }
+
+  // ================================================================ HTML in and around them
+
+  // Inside, after what's there.
+  @html(html)
+  var fn append(self, some: Nodes, html: String) {
+    self.insert(some, Last, html)
+  }
+
+  // Inside, before what's there.
+  @html(html)
+  var fn prepend(self, some: Nodes, html: String) {
+    self.insert(some, First, html)
+  }
+
+  @html(html)
+  var fn before(self, some: Nodes, html: String) {
+    self.insert(some, Before, html)
+  }
+
+  @html(html)
+  var fn after(self, some: Nodes, html: String) {
+    self.insert(some, After, html)
+  }
+
+  @html(html)
+  var fn replace(self, some: Nodes, html: String) {
+    self.insert(some, Instead, html)
+  }
+
+  // The same with the place as a value.
+  @html(html)
+  var fn insert(self, some: Nodes, place: Place, html: String) {
+    var piece = nothing()
+    var read_in = -1
+    for id in self.mine(some) {
+      let parent = self.page.nodes[id + arena.PARENT]
+      let into = place == First or place == Last ? id : parent
+      // A piece means other things in a <tr> and in a <p>.
+      let around = self.is_element(into) ? self.page.nodes[into] >> arena.SPACE_AT : known.BODY << 8
+      if around != read_in {
+        piece = read_piece(html, self.options, self.page.name(around >> 8), around & 3)
+        read_in = around
+      }
+      self.copy_in(piece, along(piece.nodes, piece.nodes[arena.WIDTH + arena.FIRST], arena.NEXT, true), id, place)
+    }
+  }
+
+  // Copies nodes of any page to a place beside or in `id`.
+  private var fn copy_in(self, from: Page, ids: List[Int], id: Int, place: Place) {
+    var made: List[Int] = []
+    for one in ids {
+      self.page.copy(from, one)
+      made.push(self.page.made)
+    }
+    self.hang(made, id, place)
+  }
+
+  // Was it, or what it's in, taken out of the page, and is it the outermost?
+  private fn is_loose(self, id: Int) -> Bool {
+    let n = self.page.nodes
+    n[id + arena.PARENT] == 0 and n[id + arena.PREV] == 0 and n[arena.FIRST] != id
+  }
+
+  // Hangs nodes that hang nowhere.
+  private var fn hang(self, ids: List[Int], id: Int, place: Place) {
+    let inside = place == First or place == Last
+    if inside ? not (id == 0 or self.is_element(id)) : (id == 0 or self.is_loose(id)) {
+      // A text has no inside, and what is out of the page has nothing beside it.
+      return
+    }
+    let into = inside ? id : self.page.nodes[id + arena.PARENT]
+    let before = match place {
+      First -> self.page.nodes[id + arena.FIRST]
+      Last -> 0
+      After -> self.page.nodes[id + arena.NEXT]
+      _ -> id
+    }
+    for one in ids {
+      self.page.put(one, into, before)
+    }
+    if place == Instead {
+      self.page.take(id)
+    }
+  }
+
+  // ================================================================ nodes to other places
+
+  // Nodes of this page to another place in it.
+  var fn move(self, some: Nodes, place: Place, to: Node) {
+    let ids = self.mine(some)
+    let target = self.mine(to)[0]
+    for id in ids {
+      if is_in(self.page.nodes, target, id) {
+        panic("html: a node can't go into itself")
+      }
+    }
+    for id in ids {
+      self.page.take(id)
+    }
+    self.hang(ids, target, place)
+  }
+
+  // Copies of nodes, of this page or of another.
+  var fn copy(self, some: Nodes, place: Place, to: Node) {
+    self.copy_in(some.home(), some.ids(), self.mine(to)[0], place)
+  }
+
+  // ================================================================ around them
+
+  // Each in a copy of the HTML, in its innermost first element.
+  @html(html)
+  var fn wrap(self, some: Nodes, html: String) {
+    for id in self.mine(some) {
+      self.wrap_in([id], id, html)
+    }
+  }
+
+  // All of them in one, where the first one is.
+  @html(html)
+  var fn wrap_all(self, some: Nodes, html: String) {
+    let ids = self.mine(some)
+    if ids.len() > 0 {
+      self.wrap_in(ids, ids[0], html)
+    }
+  }
+
+  // What's in each, in a copy of the HTML.
+  @html(html)
+  var fn wrap_inner(self, some: Nodes, html: String) {
+    for id in self.mine(some) {
+      let had = along(self.page.nodes, self.page.nodes[id + arena.FIRST], arena.NEXT, true)
+      self.insert(Node(self.page, id), First, html)
+      self.move_into(had, self.innermost(self.page.nodes[id + arena.FIRST]))
+    }
+  }
+
+  @html(html)
+  private var fn wrap_in(self, ids: List[Int], first: Int, html: String) {
+    if self.is_loose(first) {
+      return
+    }
+    let prev = self.page.nodes[first + arena.PREV]
+    self.insert(Node(self.page, first), Before, html)
+    let start = prev == 0 ? self.page.nodes[self.page.nodes[first + arena.PARENT] + arena.FIRST] : self.page.nodes[prev + arena.NEXT]
+    self.move_into(ids, self.innermost(start))
+  }
+
+  // The deepest first element from here on, or 0.
+  private fn innermost(self, start: Int) -> Int {
+    let n = self.page.nodes
+    var at = start
+    while at != 0 and not self.is_element(at) {
+      at = n[at + arena.NEXT]
+    }
+    while at != 0 {
+      var child = n[at + arena.FIRST]
+      while child != 0 and not self.is_element(child) {
+        child = n[child + arena.NEXT]
+      }
+      if child == 0 {
+        return at
+      }
+      at = child
+    }
+    0
+  }
+
+  private var fn move_into(self, ids: List[Int], into: Int) {
+    for id in ids {
+      // HTML without an element has nowhere to put them.
+      if into != 0 and not is_in(self.page.nodes, into, id) {
+        self.page.take(id)
+        self.page.put(id, into, 0)
+      }
+    }
+  }
+
+  // Their tags go, and what's in them stays.
+  var fn unwrap(self, some: Nodes) {
+    for id in self.mine(some) {
+      if self.is_element(id) and not self.is_loose(id) {
+        for child in along(self.page.nodes, self.page.nodes[id + arena.FIRST], arena.NEXT, true) {
+          self.page.take(child)
+          self.page.put(child, self.page.nodes[id + arena.PARENT], id)
+        }
+        self.page.take(id)
+      }
+    }
+  }
+}
+
+// ================================================================ small ones
+
+private fn can_be_attribute(name: String) -> Bool {
+  for i in 0..name.len() {
+    let b = name.byte(i)
+    if b <= 32 or b == 34 or b == 39 or b == 47 or b == 60 or b == 61 or b == 62 {
+      return false
+    }
+  }
+  true
+}
+
+private fn can_be_element(name: String) -> Bool {
+  is_letter(name.byte(0)) and can_be_attribute(name)
+}
+
+// ================================================================ reading
+
+/*
+  Reads a page. It never fails: HTML has rules for every mistake, and what comes
+  out is what a browser makes of the same text.
+*/
+fn parse(text: String) -> Document {
+  parse_with(text, Options())
+}
+
+fn parse_with(text: String, options: Options) -> Document {
+  // The mark that some editors put before the text isn't part of it.
+  let marked = text.len() >= 3 and text.byte(0) == 239 and text.byte(1) == 187 and text.byte(2) == 191
+  Document(read(marked ? text.slice(3, text.len()) : text, options.settings()), options)
+}
+
+// A piece of a page: `<li>one<li>two`. There's no <html> and no <body> around it.
+fn fragment(text: String) -> Document {
+  fragment_in(text, "body", Options())
+}
+
+/*
+  The same as it's read inside this element: `<td>` means something in a "tr",
+  and nothing in a "body". For what goes in an <svg>: "svg path".
+*/
+fn fragment_in(text: String, around: String, options: Options) -> Document {
+  let words = words_of(around)
+  let last = words.len() == 0 ? "body" : words[words.len() - 1]
+  let space = words.len() < 2 ? 0 : (words[0] == "svg" ? arena.SVG : arena.MATH)
+  var page = read_piece(text, options, last, space)
+  // The piece hangs in an <html> that nobody asked for.
+  let holder = arena.WIDTH
+  for id in along(page.nodes, page.nodes[holder + arena.FIRST], arena.NEXT, true) {
+    page.take(id)
+    page.put(id, 0, holder)
+  }
+  page.take(holder)
+  Document(page, options)
+}
+
+private fn nothing() -> Page {
+  Page(source: "".to_bytes(), nodes: [], more: [], names: [], heads: [], quirks: 0, key: 0)
+}
+
+fn read_piece(text: String, options: Options, around: String, space: Int) -> Page {
+  var set = options.settings()
+  let number = known_number(around.to_bytes())
+  // A name that HTML doesn't know changes nothing: as in a <span>.
+  let name = number == 0 ? known.SPAN : number
+  set[building.AROUND] = name
+  set[building.AROUND_SPACE] = space
+  set[building.READING] = space == 0 ? building.reading_in(name, options.scripts) : 0
+  read(text, set)
+}

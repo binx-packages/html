@@ -1,0 +1,1550 @@
+/*
+  reading/building.bx: a page's source into its tree. An inner part of the html
+  package: use `import html`.
+
+  `build` goes through the source once. Each turn of its loop reads a token
+  (a tag with its attributes, a text, a comment), asks the rules for a plan,
+  and carries it out. It is one long function because only one that has a list
+  may change it, and because one function that only calculates with numbers is
+  what the compiler makes the fastest code of. What can be asked without
+  changing anything is in functions of its own: where things end (scanning),
+  what's open (stack), what to do (rules_*).
+
+  Contents:
+    - settings
+    - small ones
+    - build
+      - the next token: text, tags, comments, doctypes
+      - the plan
+      - closing, modes
+      - what few tokens do: misnested formatting, <form>, <html> twice
+      - new elements
+      - text
+      - the texts in pieces, and what's around the nodes
+*/
+
+import names.known
+import reading.plans.{
+  ACTS,
+  ADOPT,
+  ADOPT_LINK,
+  AFTER_BODY,
+  AGAIN,
+  AT_END,
+  AT_FRAMES_END,
+  BEFORE_HTML,
+  CLOSE_FORM,
+  ENTER,
+  FORMAT,
+  FOSTERED,
+  FRAMES,
+  FRAMES_OK,
+  HAS_FORM,
+  INITIAL,
+  IN_ANY_TEMPLATE,
+  IN_BODY,
+  IN_CAPTION,
+  IN_CELL,
+  IN_COLGROUP,
+  IN_FRAGMENT,
+  IN_HEAD,
+  IN_ROW,
+  IN_SELECT,
+  IN_TABLE,
+  IN_TEMPLATE,
+  IN_TEXT,
+  IS_COLORED,
+  IS_COMMENT,
+  IS_DOCTYPE,
+  IS_END,
+  IS_HIDDEN,
+  IS_INSTRUCTION,
+  IS_OVER,
+  IS_SECOND,
+  IS_START,
+  IS_TEXT,
+  LEAVE,
+  MAKE,
+  MARK,
+  MAY_FRAME,
+  NOTHING,
+  NOT_FRAMES,
+  PUT,
+  PUTS,
+  PUT_ALONE,
+  PUT_HERE,
+  PUT_MATH,
+  PUT_SVG,
+  READS,
+  READ_RAW,
+  READ_REST,
+  READ_SCRIPT,
+  READ_TITLE,
+  REOPEN,
+  RESET,
+  SCRIPTING,
+  SKIP_LINE,
+  STOP,
+  SWAP,
+  TO_BODY,
+  TO_HTML,
+  UNDER_HEAD,
+  UNMARK,
+}
+import reading.quirks
+import reading.references.{NOTHING_THERE, bytes_of, reference, taken}
+import reading.rules_body.{in_body}
+import reading.rules_foreign.{in_foreign, is_for_html, mode_of}
+import reading.rules_head.{in_template, outside}
+import reading.rules_table.{within}
+import reading.scanning.{
+  HAS_NOTHING,
+  HAS_NUL,
+  HAS_REF,
+  MARKS_AT,
+  NAME_NUL,
+  after_comment,
+  at,
+  comment_text_end,
+  doctype_part,
+  is_letter,
+  is_space,
+  is_word,
+  known_name,
+  lower,
+  marks_of,
+  name_end,
+  next_close,
+  own_hash,
+  raw_end,
+  same_name,
+  script_end,
+  skip_spaces,
+  target_end,
+  text_end,
+  value_end,
+}
+import reading.stack.{
+  NAMED,
+  after_end,
+  entry,
+  flags,
+  format_at,
+  foster_at,
+  furthest_block,
+  html_name,
+  implied,
+  node,
+  node_in_scope,
+  place_of,
+  reopen_from,
+}
+import tree.arena.{
+  CLOSES,
+  COMMENT,
+  COUNT,
+  COUNT_AT,
+  DATA,
+  DOCTYPE,
+  ELEMENT,
+  ENDS,
+  FIRST,
+  HOLDS_HTML,
+  INSTRUCTION,
+  KIND,
+  LAST,
+  MATH,
+  MISSING,
+  NAME_AT,
+  NEXT,
+  OPEN,
+  PAGE,
+  PARENT,
+  PLACE,
+  PREV,
+  SHARED,
+  SPACE_AT,
+  SVG,
+  TEXT,
+  WHAT,
+  WIDTH,
+  end,
+  from,
+  length,
+  ref,
+}
+
+// ================================================================ settings
+
+// What `build` is told, by place in its list of settings.
+let ONLY_TOKENS = 0      // 1: no page, each token as it is; 2: and <script> has text
+let WITH_SCRIPTS = 1     // <noscript> holds text
+let AROUND = 2           // for a piece: the name of the element around it; -1 for a page
+let AROUND_SPACE = 3
+let MAX_DEPTH = 4
+let MAX_REOPENED = 5
+let SEED = 6
+let READING = 7          // how the text starts: READ_TITLE and the others, or 0
+let READING_NAME = 8     // until the end tag of this name
+let IS_QUIRKY = 9
+let SETTINGS = 10
+
+// What stands after the nodes in the answer, counted from its end.
+let AT_NAMES = 5         // where the page's own names are: a hash, a ref, a next
+let AT_HEADS = 4         // where the first of each place for a hash is
+let AT_MORE = 3          // where the bytes of `more` are, 8 in a number
+let MORE_SIZE = 2
+let QUIRKINESS = 1
+
+let READ_CDATA = 14680064
+
+// What becomes of a NUL in a text.
+let MARKED = 0           // U+FFFD
+let LEFT_OUT = 1
+let KEPT = 2
+
+// ================================================================ small ones
+
+// Where a run of spaces ends, up to `to`; in the source, and in `more`.
+private fn spaces_end(s: Bytes, more: List[Byte], start: Int, to: Int, in_more: Int) -> Int {
+  var i = start
+  if in_more == 1 {
+    while i < to and is_space(more[i]) {
+      i++
+    }
+  } else {
+    while i < to and is_space(s.byte(i)) {
+      i++
+    }
+  }
+  i
+}
+
+// Is there more than spaces, and than the 3 bytes for each NUL that was there?
+private fn has_words(s: Bytes, more: List[Byte], start: Int, to: Int, in_more: Int, nuls: Int) -> Bool {
+  var count = -3 * nuls
+  for i in start..to {
+    if not is_space(in_more == 1 ? more[i] : s.byte(i)) {
+      count++
+    }
+  }
+  count > 0
+}
+
+private fn words_end(s: Bytes, more: List[Byte], start: Int, to: Int, in_more: Int) -> Int {
+  var i = start
+  while i < to and not is_space(in_more == 1 ? more[i] : s.byte(i)) {
+    i++
+  }
+  i
+}
+
+// Is a value `word`, in capitals or not?
+private fn says(s: Bytes, more: List[Byte], value: Int, word: String) -> Bool {
+  if length(value) != word.len() {
+    return false
+  }
+  let start = from(value)
+  for i in 0..word.len() {
+    let b = value & 1 == 1 ? more[start + i] : s.byte(start + i)
+    if lower(b) != word.byte(i) {
+      return false
+    }
+  }
+  true
+}
+
+// The attributes that the rules ask about.
+@noinline
+private fn noted(s: Bytes, more: List[Byte], tag: Int, name: Int, value: Int) -> Int {
+  if tag == known.INPUT {
+    name == known.TYPE and says(s, more, value, "hidden") ? IS_HIDDEN : 0
+  } else if tag == known.FONT {
+    name == known.COLOR or name == known.FACE or name == known.SIZE ? IS_COLORED : 0
+  } else {
+    let holds = says(s, more, value, "text/html") or says(s, more, value, "application/xhtml+xml")
+    name == known.ENCODING and holds ? HOLDS_HTML << 12 : 0
+  }
+}
+
+/*
+  A number for an element's attributes, whatever their order: two elements
+  with the same one have the same attributes. It starts from the seed, so that
+  no page can make two that are only alike.
+*/
+@noinline
+private fn signature(n: List[Int], s: Bytes, more: List[Byte], whose: Int, seed: Int) -> Int {
+  let start = n[whose + DATA] >> COUNT_AT
+  let count = n[whose + DATA] & COUNT
+  var sum = count + 1
+  for k in 0..count {
+    let value = n[start + 2 * k + 1]
+    var h = seed ^ n[start + 2 * k]
+    for i in from(value)..end(value) {
+      h = (h ^ (value & 1 == 1 ? more[i] : s.byte(i))) *% -7046029254386353131
+      h = h ^ (h >> 29)
+    }
+    sum = sum +% (h ^ (h >> 32)) *% -4658895280553007687
+  }
+  sum == 0 ? 1 : sum
+}
+
+// Where the text of a CDATA section ends.
+private fn cdata_end(s: Bytes, start: Int) -> Int {
+  var i = start
+  while i < s.len() and not (s.byte(i) == 93 and at(s, i + 1) == 93 and at(s, i + 2) == 62) {
+    i++
+  }
+  i
+}
+
+private fn is_cdata(s: Bytes, start: Int) -> Bool {
+  if start + 7 > s.len() {
+    return false
+  }
+  for k in 0..7 {
+    if s.byte(start + k) != "[CDATA[".byte(k) {
+      return false
+    }
+  }
+  true
+}
+
+// How a piece of a page starts to be read, by the element around it.
+fn reading_in(name: Int, scripts: Bool) -> Int {
+  if name == known.TITLE or name == known.TEXTAREA {
+    READ_TITLE
+  } else if name == known.SCRIPT {
+    READ_SCRIPT
+  } else if name == known.PLAINTEXT {
+    READ_REST
+  } else if name < known.KNOWN and (known.FLAGS[name] & known.IS_RAW != 0 or (scripts and name == known.NOSCRIPT)) {
+    READ_RAW
+  } else {
+    0
+  }
+}
+
+// ================================================================ build
+
+fn build(s: Bytes, set: List[Int]) -> List[Int] {
+  let size_of_source = s.len()
+
+  // The page.
+  var n: List[Int] = List.filled(WIDTH, 0)
+  n[WHAT] = PAGE
+  var more: List[Byte] = []
+
+  // The names that the page made up: a hash, a ref and the next with the
+  // same place in `heads`, for each. Nothing is at 0.
+  var places = 64
+  while places < size_of_source / 32 and places < 65536 {
+    places = places * 2
+  }
+  var heads = List.filled(places, 0)
+  var names = [0, 0, 0]
+
+  // By name: the last tag with such an attribute << 2, and whether <html> and
+  // <body> have it.
+  var seen = List.filled(known.KNOWN, 0)
+  var tags = 0
+
+  // What's open, and how many of each name.
+  var stack = List.filled(64, 0)
+  var depth = 0
+  var open = List.filled(known.KNOWN, 0)
+
+  // The formatting to open again, with a signature for each (0: not known yet).
+  var list = List.filled(16, 0)
+  var signs = List.filled(16, 0)
+  var count = 0
+  var reopened = 0
+
+  // The modes of the templates that are open.
+  var modes: List[Int] = []
+  var nested = 0
+
+  // Texts that came in pieces.
+  var pieced: List[Int] = []
+
+  // <html> and <body> can get attributes more than once: how many fit.
+  var room = [0, 0]
+
+  let fragment = set[AROUND] >= 0
+  let around = fragment ? set[AROUND] : 0
+  let around_entry = entry(0, around, set[AROUND_SPACE])
+  var always = set[WITH_SCRIPTS] == 1 ? SCRIPTING : 0
+  var quirky = set[IS_QUIRKY]
+  var mode = INITIAL
+  var before_text = INITIAL
+  var head = 0
+  var form = 0
+  var frames = true
+  var reading = set[READING]
+  var reading_name = set[READING_NAME]
+
+  if fragment {
+    always = always | IN_FRAGMENT | (around_entry == entry(0, known.SELECT, 0) ? IN_SELECT : 0)
+    let end_of = n.len() + WIDTH
+    while n.len() < end_of {
+      n.push(0)
+    }
+    n[WIDTH + WHAT] = known.HTML << NAME_AT | ELEMENT | OPEN
+    n[WIDTH + PLACE] = -1
+    n[FIRST] = WIDTH
+    n[LAST] = WIDTH
+    stack[0] = entry(WIDTH, known.HTML, 0)
+    depth = 1
+    open[known.HTML] = 1
+    let space = set[AROUND_SPACE]
+    if space == 0 and around == known.TEMPLATE {
+      modes.push(IN_TEMPLATE)
+      nested = 1
+    }
+    mode = mode_of(stack, depth, space == 0 ? around : 0, true, false, IN_TEMPLATE)
+    if space == 0 and around == known.FORM {
+      form = -1
+    }
+  }
+
+  var i = 0
+  var skip_line = false
+  var going = true
+  while going {
+    // The element that the token stands in.
+    var top = depth == 0 ? 0 : stack[depth - 1]
+    if depth == 1 and fragment {
+      top = around_entry
+    }
+
+    // ============================================================ the next token
+
+    var kind = IS_OVER
+    let place = i
+    var tag = 0
+    var made = 0                 // the node of a start tag, with its attributes
+    var has = 0                  // how many it has
+    var closes = false           // <br/>
+    var notes = 0
+    var a = 0                    // a text's or a comment's start, end and place
+    var b = 0
+    var in_more = 0
+    var nul_at = -1              // where a NUL was left out
+    var nuls = 0                 // how many have a mark in their place
+    var decode = 0               // what of the text isn't as it's in the source
+    var nul = MARKED             // what a NUL becomes
+
+    if reading != 0 {
+      // ---- text without tags inside
+      a = i
+      b = if reading == READ_SCRIPT {
+        script_end(s, i, reading_name)
+      } else if reading == READ_REST {
+        size_of_source
+      } else if reading == READ_CDATA {
+        cdata_end(s, i)
+      } else {
+        raw_end(s, i, reading_name)
+      }
+      i = b
+      let cdata = reading == READ_CDATA
+      if cdata and i < size_of_source {
+        i += 3
+      }
+      let marks = marks_of(s, a, b) & (reading == READ_TITLE ? HAS_REF | HAS_NUL : HAS_NUL)
+      if cdata and (set[ONLY_TOKENS] != 0 or is_for_html(n, top, IS_TEXT, 0)) {
+        nul = set[ONLY_TOKENS] != 0 ? KEPT : LEFT_OUT
+      }
+      decode = nul == KEPT ? 0 : marks
+      reading = 0
+      kind = a < b ? IS_TEXT : NOTHING
+    } else if i < size_of_source {
+      let first = s.byte(i)
+      let second = first == 60 and i + 1 < size_of_source ? s.byte(i + 1) : -1
+      let third = second == 47 and i + 2 < size_of_source ? s.byte(i + 2) : -1
+
+      if is_letter(second) or is_letter(third) {
+        // ---- a tag
+        kind = is_letter(second) ? IS_START : IS_END
+        i += kind
+        i -= 1
+        tags++
+        made = n.len()
+        if kind == IS_START or set[ONLY_TOKENS] != 0 {
+          let end_of = n.len() + WIDTH
+          while n.len() < end_of {
+            n.push(0)
+          }
+        }
+        var is_attribute = false
+        while true {
+          if is_attribute {
+            while i < size_of_source and (is_space(s.byte(i)) or s.byte(i) == 47) {
+              closes = s.byte(i) == 47 and i + 1 < size_of_source and s.byte(i + 1) == 62
+              i++
+            }
+            if i >= size_of_source {
+              kind = NOTHING
+              break
+            }
+            if s.byte(i) == 62 {
+              i++
+              break
+            }
+          }
+
+          // Its name, and the number of that.
+          let found = name_end(s, i, is_attribute)
+          let stop = found & 1073741823
+          var name = found & NAME_NUL != 0 ? 0 : known_name(s, i, stop, (found >> 30) & 4294967295)
+          if name == 0 {
+            let hash = own_hash(s, i, stop, set[SEED])
+            let slot = hash & (places - 1)
+            var k = heads[slot]
+            while k != 0 and not (names[3 * k] == hash and same_name(s, i, stop, more, from(names[3 * k + 1]), end(names[3 * k + 1]))) {
+              k = names[3 * k + 2]
+            }
+            if k == 0 {
+              k = names.len() / 3
+              let start = more.len()
+              for j in i..stop {
+                let c = lower(s.byte(j))
+                if c == 0 {
+                  more.push(239)
+                  more.push(191)
+                  more.push(189)
+                } else {
+                  more.push(c)
+                }
+              }
+              names.push(hash)
+              names.push(ref(start, more.len(), 1))
+              names.push(heads[slot])
+              heads[slot] = k
+              seen.push(0)
+            }
+            name = known.KNOWN + k - 1
+          }
+          i = stop
+          if not is_attribute {
+            tag = name
+            is_attribute = true
+            continue
+          }
+
+          // Its value.
+          var value = 0
+          i = skip_spaces(s, i)
+          if i < size_of_source and s.byte(i) == 61 {
+            i = skip_spaces(s, i + 1)
+            if i >= size_of_source {
+              kind = NOTHING
+              break
+            }
+            let quote = s.byte(i)
+            if quote != 62 {
+              let quoted = quote == 34 or quote == 39
+              let start = quoted ? i + 1 : i
+              let ended = value_end(s, start, quoted ? quote : 62)
+              i = ended >> MARKS_AT
+              value = ref(start, i, 0)
+              if ended & (HAS_REF | HAS_NUL) != 0 and kind == IS_START {
+                let to = i
+                let first = more.len()
+                var k = start
+                while k < to {
+                  let c = s.byte(k)
+                  let found = c == 38 ? reference(s, k, to, true) : 0
+                  var bytes = found != 0 ? bytes_of(found) : (c == 0 ? NOTHING_THERE : c)
+                  while bytes != 0 {
+                    more.push(bytes & 255)
+                    bytes = bytes >> 8
+                  }
+                  k += found != 0 ? taken(found) : 1
+                }
+                value = ref(first, more.len(), 1)
+              }
+              if quoted {
+                i++
+              }
+            }
+          }
+          if kind == IS_START and seen[name] >> 2 != tags and has < COUNT {
+            seen[name] = tags << 2 | seen[name] & 3
+            n.push(name << 2)
+            n.push(value)
+            has++
+            if tag == known.INPUT or tag == known.FONT or tag == known.ANNOTATION_XML {
+              notes = notes | noted(s, more, tag, name, value)
+            }
+          }
+        }
+      } else if second == 47 and third == 62 {
+        // ---- </> is nothing
+        i += 3
+        kind = NOTHING
+      } else if second == 33 or second == 63 or (second == 47 and third != -1) {
+        // ---- a comment, a doctype, an instruction
+        kind = IS_COMMENT
+        a = second == 63 ? i + 1 : i + 2
+        if second == 33 and at(s, i + 2) == 45 and at(s, i + 3) == 45 {
+          a = i + 4
+          b = comment_text_end(s, a)
+          i = after_comment(s, a, b)
+        } else if second == 33 and i + 9 <= size_of_source and is_word(s, i + 2, i + 9, "doctype") {
+          kind = IS_DOCTYPE
+          a = i + 9
+        } else if second == 33 and top & 3 != 0 and is_cdata(s, i + 2) {
+          reading = READ_CDATA
+          i += 9
+          kind = NOTHING
+        } else {
+          b = next_close(s, a)
+          i = b < size_of_source ? b + 1 : b
+          if second == 63 {
+            let stop = target_end(s, a + 1)
+            if stop != 0 {
+              // Unfinished, it's nothing.
+              kind = stop < 0 or b >= size_of_source ? NOTHING : IS_INSTRUCTION
+              tag = ref(a + 1, stop < 0 ? a + 1 : stop, 0)
+              a = stop < 0 ? b : skip_spaces(s, stop)
+              if b > a and s.byte(b - 1) == 63 {
+                b -= 1
+              }
+            }
+          }
+        }
+        if kind == IS_COMMENT or kind == IS_INSTRUCTION {
+          decode = marks_of(s, a, b) & HAS_NUL
+        }
+      } else {
+        // ---- text
+        kind = IS_TEXT
+        let ended = text_end(s, i)
+        a = i
+        b = ended >> MARKS_AT
+        i = b
+        decode = ended & (HAS_REF | HAS_NUL | HAS_NOTHING)
+        if set[ONLY_TOKENS] != 0 {
+          nul = KEPT
+        } else if top & 3 == 0 or (decode & HAS_NUL != 0 and is_for_html(n, top, IS_TEXT, 0)) {
+          nul = LEFT_OUT
+        }
+      }
+    }
+
+    // What isn't as it's in the source goes to `more`.
+    if decode != 0 {
+      let start = more.len()
+      var k = a
+      while k < b {
+        let c = s.byte(k)
+        let found = c == 38 and decode & HAS_REF != 0 ? reference(s, k, b, false) : 0
+        var bytes = found != 0 ? bytes_of(found) : c
+        k += found != 0 ? taken(found) : 1
+        if c == 0 {
+          if nul == MARKED {
+            bytes = NOTHING_THERE
+            nuls++
+          } else if nul == KEPT {
+            more.push(0)
+          } else if nul_at < 0 {
+            nul_at = more.len()
+          }
+        } else if c == 60 and decode & HAS_NOTHING != 0 and k + 1 < b and s.byte(k) == 47 and s.byte(k + 1) == 62 {
+          // </> is nothing.
+          bytes = 0
+          k += 2
+        }
+        while bytes != 0 {
+          more.push(bytes & 255)
+          bytes = bytes >> 8
+        }
+      }
+      a = start
+      b = more.len()
+      in_more = 1
+    }
+    if kind == NOTHING {
+      continue
+    }
+
+    // A line break right after <pre> isn't text.
+    if skip_line {
+      skip_line = false
+      if kind == IS_TEXT and a < b and (in_more == 1 ? more[a] : s.byte(a)) == 10 {
+        a++
+        if a == b {
+          continue
+        }
+      }
+    }
+
+    // ============================================================ tokens as they are
+
+    if set[ONLY_TOKENS] != 0 {
+      if kind == IS_OVER {
+        break
+      }
+      if kind != IS_START and kind != IS_END {
+        made = n.len()
+        let end_of = n.len() + WIDTH
+        while n.len() < end_of {
+          n.push(0)
+        }
+      }
+      if kind == IS_TEXT {
+        n[made + WHAT] = TEXT
+        n[made + DATA] = ref(a, b, in_more)
+      } else if kind == IS_COMMENT {
+        n[made + WHAT] = COMMENT
+        n[made + DATA] = ref(a, b, in_more)
+      } else if kind == IS_INSTRUCTION {
+        n[made + WHAT] = INSTRUCTION
+        n[made + DATA] = ref(a, b, in_more)
+      } else if kind != IS_DOCTYPE {
+        n[made + WHAT] = tag << NAME_AT | ELEMENT | (kind == IS_END ? ENDS : 0) | (closes ? CLOSES : 0)
+        n[made + DATA] = (made + WIDTH) << COUNT_AT | has
+        let next = kind == IS_START and set[ONLY_TOKENS] == 2 ? reading_in(tag, always & SCRIPTING != 0) : 0
+        if next != 0 {
+          reading = next
+          reading_name = tag
+        }
+      }
+      n[made + PLACE] = kind == IS_INSTRUCTION ? tag : place
+    }
+
+    // ============================================================ comments and the like
+
+    if kind == IS_DOCTYPE {
+      // The name and the two addresses go in `more`, as they're compared.
+      let start = a
+      i = doctype_part(s, start, 7)
+      let first = more.len()
+      var last = first
+      var addresses = n.len()
+      if set[ONLY_TOKENS] == 0 {
+        addresses += WIDTH
+        made = n.len()
+        let end_of = n.len() + WIDTH
+        while n.len() < end_of {
+          n.push(0)
+        }
+      }
+      n.push(doctype_part(s, start, 6))
+      for part in 0..3 {
+        let first_of = doctype_part(s, start, 2 * part)
+        let to = doctype_part(s, start, 2 * part + 1)
+        last = more.len()
+        for k in first_of..to {
+          let c = s.byte(k)
+          if c == 0 {
+            more.push(239)
+            more.push(191)
+            more.push(189)
+          } else {
+            more.push(part == 0 ? lower(c) : c)
+          }
+        }
+        n.push(first_of < 0 ? MISSING : ref(last, more.len(), 1))
+      }
+      if set[ONLY_TOKENS] == 0 and mode != INITIAL {
+        continue
+      }
+      let name = n[addresses + 1]
+      n[made + WHAT] = DOCTYPE
+      n[made + DATA] = name
+      n[made + PLACE] = addresses
+      if set[ONLY_TOKENS] == 0 {
+        let public = n[addresses + 2]
+        let system = n[addresses + 3]
+        quirky = if n[addresses] == 1 {
+          quirks.QUIRKS
+        } else {
+          quirks.kind(more, from(name), end(name), public < 0 ? -1 : from(public), public < 0 ? -1 : end(public), system < 0 ? -1 : from(system), system < 0 ? -1 : end(system))
+        }
+        mode = BEFORE_HTML
+      }
+    } else if set[ONLY_TOKENS] == 0 and (kind == IS_COMMENT or kind == IS_INSTRUCTION) {
+      made = n.len()
+      let end_of = n.len() + WIDTH
+      while n.len() < end_of {
+        n.push(0)
+      }
+      n[made + WHAT] = kind == IS_COMMENT ? COMMENT : INSTRUCTION
+      n[made + DATA] = ref(a, b, in_more)
+      n[made + PLACE] = kind == IS_COMMENT ? place : tag
+    }
+    if set[ONLY_TOKENS] != 0 or kind == IS_DOCTYPE or kind == IS_COMMENT or kind == IS_INSTRUCTION {
+      let outside_all = depth == 0 or mode == AT_END or mode == AT_FRAMES_END or kind == IS_DOCTYPE
+      let into = outside_all ? 0 : node(stack[mode == AFTER_BODY ? 0 : depth - 1])
+      let last = n[into + LAST]
+      n[made + PARENT] = into
+      n[made + PREV] = last
+      if last == 0 {
+        n[into + FIRST] = made
+      } else {
+        n[last + NEXT] = made
+      }
+      n[into + LAST] = made
+      continue
+    }
+
+    // ============================================================ the plan
+
+    var again = true
+    var as_html = false
+    var is_second = false
+    while again {
+      again = false
+      top = depth == 0 ? 0 : stack[depth - 1]
+      if depth == 1 and fragment {
+        top = around_entry
+      }
+      let foreign = top & 3 != 0 and not as_html and not is_for_html(n, top, kind, tag)
+      var plan = NOTHING
+      var text_from = a
+      var text_to = a
+
+      if kind == IS_TEXT {
+        // Which part of the text goes in now, and what comes before that.
+        if foreign or mode == IN_TEXT {
+          text_to = b
+          if frames and foreign and has_words(s, more, a, b, in_more, nuls) {
+            frames = false
+          }
+        } else if mode == IN_BODY or mode == IN_CELL or mode == IN_CAPTION or mode == IN_TEMPLATE {
+          text_to = b
+          plan = a < b ? REOPEN : NOTHING
+          if frames and spaces_end(s, more, a, b, in_more) < b {
+            frames = false
+          }
+        } else if mode >= IN_TABLE and mode <= IN_ROW and mode != IN_COLGROUP {
+          text_to = b
+          let holds = flags(top) & known.IS_FOSTER != 0 or html_name(top) == known.TEMPLATE
+          let words = spaces_end(s, more, a, b, in_more) < b
+          if a < b and (words or not holds) {
+            plan = REOPEN | FOSTERED
+          }
+          if words {
+            frames = false
+          }
+        } else {
+          var stop = spaces_end(s, more, a, b, in_more)
+          if nul_at >= 0 and stop > nul_at {
+            stop = nul_at
+          }
+          if stop > a {
+            // Spaces before the rest.
+            if mode >= IN_HEAD {
+              text_to = stop
+            }
+            if mode == AFTER_BODY or mode == AT_END or mode == AT_FRAMES_END {
+              plan = REOPEN
+            }
+            a = stop
+            again = a < b or nul_at >= 0
+          } else {
+            plan = mode == IN_COLGROUP ? within(mode, kind, 0, 0, stack, depth, open) : outside(mode, kind, 0, 0, stack, depth, open)
+            if plan & AGAIN == 0 {
+              // Only the spaces of it count here.
+              nul_at = -1
+              a = words_end(s, more, a, b, in_more)
+              again = a < b
+              text_from = a
+              text_to = a
+            }
+          }
+        }
+      } else if mode == IN_TEXT {
+        // </script> and the like, or the end of the page before it.
+        plan = (depth + 0) << 39
+        mode = before_text
+        again = kind == IS_OVER
+      } else {
+        var st = always | (quirky == quirks.QUIRKS ? 1 : 0) | notes & (IS_HIDDEN | IS_COLORED)
+        if form != 0 {
+          st = st | HAS_FORM
+        }
+        if nested > 0 {
+          st = st | IN_ANY_TEMPLATE
+        }
+        if frames {
+          st = st | MAY_FRAME
+        }
+        if is_second {
+          st = st | IS_SECOND
+        }
+        var by_html = not foreign
+        if foreign {
+          plan = in_foreign(n, kind, tag, st, stack, depth)
+          by_html = plan == -1
+          as_html = true
+        }
+        if by_html {
+          plan = if mode == IN_BODY {
+            in_body(kind, tag, st, stack, depth, open)
+          } else if mode >= IN_TABLE and mode <= IN_CELL {
+            within(mode, kind, tag, st, stack, depth, open)
+          } else if mode == IN_TEMPLATE {
+            in_template(kind, tag, st, stack, depth, open)
+          } else {
+            outside(mode, kind, tag, st, stack, depth, open)
+          }
+        }
+      }
+      if plan & AGAIN != 0 {
+        again = true
+        is_second = plan & REOPEN != 0
+      }
+
+      // ========================================================== closing, modes
+
+      if plan >> 39 != 0 {
+        let stay = (plan >> 39) - 1
+        while depth > stay {
+          depth -= 1
+          let name = html_name(stack[depth])
+          if name != 0 and name < known.KNOWN {
+            open[name] -= 1
+            if known.FLAGS[name] & known.IS_FORMATTING != 0 {
+              n[node(stack[depth]) + WHAT] = n[node(stack[depth]) + WHAT] & ~OPEN
+            }
+          }
+        }
+      }
+
+      // Too deep: what comes next goes beside, not inside.
+      var put = plan & PUTS
+      if depth >= set[MAX_DEPTH] and plan & READS == 0 and put != MAKE and put != 0 {
+        put = put == PUT ? PUT_ALONE : put
+        closes = true
+        plan = plan & ~(FORMAT | MARK | ENTER | 31 << 24)
+      }
+
+      if plan & UNMARK != 0 {
+        while count > 0 and list[count - 1] != 0 {
+          count -= 1
+        }
+        if count > 0 {
+          count -= 1
+        }
+      }
+      let next_mode = (plan >> 24) & 31
+      if plan & LEAVE != 0 and nested > 0 {
+        nested -= 1
+      }
+      if plan & ENTER != 0 {
+        if nested < modes.len() {
+          modes[nested] = next_mode
+        } else {
+          modes.push(next_mode)
+        }
+        nested++
+      }
+      if plan & SWAP != 0 and nested > 0 {
+        modes[nested - 1] = next_mode
+      }
+      if plan & RESET != 0 {
+        mode = mode_of(stack, depth, around_entry & 3 == 0 ? around : 0, fragment, head != 0, nested > 0 ? modes[nested - 1] : IN_BODY)
+      }
+      if next_mode != 0 {
+        if mode == INITIAL and not fragment {
+          quirky = quirks.QUIRKS
+        }
+        mode = next_mode
+      }
+      if plan & NOT_FRAMES != 0 {
+        frames = false
+      }
+      if plan & FRAMES_OK != 0 {
+        frames = true
+      }
+
+      // ========================================================== what few tokens do
+
+      let act = plan & ACTS
+      var gone = 0               // a node to take off the stack, wherever it is
+      if act == STOP {
+        going = false
+      } else if act == TO_HTML or act == TO_BODY {
+        // Attributes that <html> or <body> doesn't have yet.
+        let which = act == TO_HTML ? 0 : 1
+        let whose = node(stack[which])
+        for k in 0..has {
+          let name = n[made + WIDTH + 2 * k]
+          let value = n[made + WIDTH + 2 * k + 1]
+          if seen[name >> 2] & (which + 1) == 0 {
+            seen[name >> 2] = seen[name >> 2] | (which + 1)
+            let had = n[whose + DATA] & COUNT
+            if had >= room[which] {
+              // Twice the room, in a new place.
+              let old = n[whose + DATA] >> COUNT_AT
+              let now = n.len()
+              room[which] = 2 * had + 4
+              for j in 0..2 * room[which] {
+                n.push(j < 2 * had ? n[old + j] : 0)
+              }
+              n[whose + DATA] = now << COUNT_AT | had
+            }
+            let start = n[whose + DATA] >> COUNT_AT
+            n[start + 2 * had] = name
+            n[start + 2 * had + 1] = value
+            n[whose + DATA] = start << COUNT_AT | (had + 1)
+          }
+        }
+      } else if act == FRAMES {
+        // The <body> goes away.
+        let body = node(stack[1])
+        let before = n[body + PREV]
+        let after = n[body + NEXT]
+        let into = n[body + PARENT]
+        if before == 0 {
+          n[into + FIRST] = after
+        } else {
+          n[before + NEXT] = after
+        }
+        if after == 0 {
+          n[into + LAST] = before
+        } else {
+          n[after + PREV] = before
+        }
+      } else if act == CLOSE_FORM {
+        gone = form
+        form = 0
+        if gone != 0 and not node_in_scope(stack, depth, gone) {
+          gone = 0
+        }
+        if gone != 0 {
+          depth = implied(stack, depth, 0)
+        }
+      } else if act == ADOPT or act == ADOPT_LINK {
+        // Formatting that isn't closed in the order it was opened: <b><p></b>.
+        let link = act == ADOPT_LINK ? format_at(list, count, tag) : 0
+        if act == ADOPT_LINK and link >= 0 {
+          gone = node(list[link])
+        }
+        var rounds = link < 0 ? 8 : 0
+        if rounds == 0 and top & NAMED == tag << 2 and place_of(list, count, node(top)) < 0 {
+          depth -= 1
+          open[tag] -= 1
+          n[node(top) + WHAT] = n[node(top) + WHAT] & ~OPEN
+          rounds = 8
+        }
+        while rounds < 8 {
+          rounds++
+          let f = format_at(list, count, tag)
+          let subject = f < 0 ? 0 : node(list[f])
+          let height = f < 0 ? 0 : place_of(stack, depth, subject)
+          let is_open = f >= 0 and n[subject + WHAT] & OPEN != 0
+          if is_open and not node_in_scope(stack, depth, subject) {
+            break
+          }
+          let block = is_open ? furthest_block(stack, depth, height) : 0
+          if block == 0 {
+            // Nothing inside to give a copy to: close it, and that's all.
+            let stay = f < 0 ? after_end(stack, depth, tag) : (is_open ? height : 0)
+            while stay > 0 and depth > stay {
+              depth -= 1
+              let name = html_name(stack[depth])
+              if name != 0 and name < known.KNOWN {
+                open[name] -= 1
+                if known.FLAGS[name] & known.IS_FORMATTING != 0 {
+                  n[node(stack[depth]) + WHAT] = n[node(stack[depth]) + WHAT] & ~OPEN
+                }
+              }
+            }
+            if f >= 0 {
+              count -= 1
+              for k in f..count {
+                list[k] = list[k + 1]
+                signs[k] = signs[k + 1]
+              }
+            }
+            break
+          }
+
+          // Take the block out of the page.
+          let inner = node(stack[block])
+          if n[inner + PREV] == 0 {
+            n[n[inner + PARENT] + FIRST] = n[inner + NEXT]
+          } else {
+            n[n[inner + PREV] + NEXT] = n[inner + NEXT]
+          }
+          if n[inner + NEXT] == 0 {
+            n[n[inner + PARENT] + LAST] = n[inner + PREV]
+          } else {
+            n[n[inner + NEXT] + PREV] = n[inner + PREV]
+          }
+
+          // Put it in a copy of each formatting element between the two.
+          let ancestor = stack[height - 1]
+          var f_now = f
+          var block_now = block
+          var mark = f
+          var last = inner
+          var turn = 0
+          var k = block - 1
+          while k > height {
+            turn++
+            let old = node(stack[k])
+            var p = place_of(list, count, old)
+            if turn > 3 and p >= 0 {
+              count -= 1
+              for j in p..count {
+                list[j] = list[j + 1]
+                signs[j] = signs[j + 1]
+              }
+              if p < mark {
+                mark -= 1
+              }
+              if p < f_now {
+                f_now -= 1
+              }
+              p = -1
+            }
+            if p < 0 {
+              let name = html_name(stack[k])
+              if name != 0 and name < known.KNOWN {
+                open[name] -= 1
+              }
+              n[old + WHAT] = n[old + WHAT] & ~OPEN
+              depth -= 1
+              block_now -= 1
+              for j in k..depth {
+                stack[j] = stack[j + 1]
+              }
+            } else {
+              let copy = n.len()
+              let end_of = copy + WIDTH
+              while n.len() < end_of {
+                n.push(0)
+              }
+              n[copy + WHAT] = n[old + WHAT] | SHARED
+              n[copy + FIRST] = last
+              n[copy + LAST] = last
+              n[copy + DATA] = n[old + DATA]
+              n[copy + PLACE] = n[old + PLACE]
+              n[old + WHAT] = (n[old + WHAT] | SHARED) & ~OPEN
+              let now = entry(copy, stack[k] & NAMED, 0)
+              list[p] = copy << 32 | stack[k] & NAMED
+              stack[k] = list[p]
+              if last == inner {
+                mark = p + 1
+              }
+              n[last + PARENT] = copy
+              n[last + PREV] = 0
+              n[last + NEXT] = 0
+              last = copy
+              let _ = now
+            }
+            k -= 1
+          }
+
+          // Where the outermost goes: into what the formatting was in, or
+          // before a table.
+          var into = node(ancestor)
+          var before = 0
+          if plan & FOSTERED != 0 and flags(ancestor) & known.IS_FOSTER != 0 {
+            let t = foster_at(stack, depth)
+            into = node(stack[t < 0 ? 0 : t])
+            if t >= 0 and html_name(stack[t]) == known.TABLE {
+              if n[into + PARENT] != 0 {
+                before = into
+                into = n[into + PARENT]
+              } else {
+                into = node(stack[t - 1])
+              }
+            }
+          }
+          let prev = before == 0 ? n[into + LAST] : n[before + PREV]
+          n[last + PARENT] = into
+          n[last + PREV] = prev
+          n[last + NEXT] = before
+          if prev == 0 {
+            n[into + FIRST] = last
+          } else {
+            n[prev + NEXT] = last
+          }
+          if before == 0 {
+            n[into + LAST] = last
+          } else {
+            n[before + PREV] = last
+          }
+
+          // What's in the block goes into a copy of the formatting.
+          let copy = n.len()
+          let end_of = copy + WIDTH
+          while n.len() < end_of {
+            n.push(0)
+          }
+          n[copy + WHAT] = n[subject + WHAT] | SHARED
+          n[copy + PARENT] = inner
+          n[copy + FIRST] = n[inner + FIRST]
+          n[copy + LAST] = n[inner + LAST]
+          n[copy + DATA] = n[subject + DATA]
+          n[copy + PLACE] = n[subject + PLACE]
+          n[subject + WHAT] = (n[subject + WHAT] | SHARED) & ~OPEN
+          var child = n[inner + FIRST]
+          while child != 0 {
+            n[child + PARENT] = copy
+            child = n[child + NEXT]
+          }
+          n[inner + FIRST] = copy
+          n[inner + LAST] = copy
+
+          // It takes the place of the first, in both lists.
+          let item = copy << 32 | tag << 2
+          let sign = signs[f_now]
+          if mark > f_now {
+            for j in f_now..mark - 1 {
+              list[j] = list[j + 1]
+              signs[j] = signs[j + 1]
+            }
+            list[mark - 1] = item
+            signs[mark - 1] = sign
+          } else {
+            var j = f_now
+            while j > mark {
+              list[j] = list[j - 1]
+              signs[j] = signs[j - 1]
+              j -= 1
+            }
+            list[mark] = item
+            signs[mark] = sign
+          }
+          for j in height..block_now {
+            stack[j] = stack[j + 1]
+          }
+          stack[block_now] = item
+        }
+        if gone != 0 {
+          // The <a> before this one may still be in the lists.
+          let left = place_of(list, count, gone)
+          if left >= 0 {
+            count -= 1
+            for k in left..count {
+              list[k] = list[k + 1]
+              signs[k] = signs[k + 1]
+            }
+          }
+        }
+      }
+      if gone != 0 {
+        let spot = place_of(stack, depth, gone)
+        if spot >= 0 {
+          let name = html_name(stack[spot])
+          open[name] -= 1
+          n[gone + WHAT] = n[gone + WHAT] & ~OPEN
+          depth -= 1
+          for k in spot..depth {
+            stack[k] = stack[k + 1]
+          }
+        }
+      }
+
+      // ========================================================== new elements
+
+      // First the formatting to open again, then the token's own.
+      var reopen = plan & REOPEN != 0 ? reopen_from(n, list, count) : count
+      if reopened > set[MAX_REOPENED] or depth >= set[MAX_DEPTH] {
+        reopen = count
+      }
+      while reopen < count or put != 0 or text_to > text_from {
+        // Where it goes.
+        var into = depth == 0 ? 0 : node(stack[depth - 1])
+        var before = 0
+        if plan & FOSTERED != 0 and flags(stack[depth - 1]) & known.IS_FOSTER != 0 {
+          let t = foster_at(stack, depth)
+          into = node(stack[t < 0 ? 0 : t])
+          if t >= 0 and html_name(stack[t]) == known.TABLE {
+            if n[into + PARENT] != 0 {
+              before = into
+              into = n[into + PARENT]
+            } else {
+              into = node(stack[t - 1])
+            }
+          }
+        }
+        if plan & UNDER_HEAD != 0 {
+          into = head
+        }
+        let prev = before == 0 ? n[into + LAST] : n[before + PREV]
+
+        // ---- which one
+        var new = n.len()
+        var item = 0
+        var stays = true
+        if reopen < count {
+          let old = node(list[reopen])
+          let end_of = new + WIDTH
+          while n.len() < end_of {
+            n.push(0)
+          }
+          n[new + WHAT] = n[old + WHAT] | SHARED | OPEN
+          n[new + DATA] = n[old + DATA]
+          n[new + PLACE] = n[old + PLACE]
+          n[old + WHAT] = n[old + WHAT] | SHARED
+          item = new << 32 | list[reopen] & NAMED
+          list[reopen] = item
+          reopen++
+          reopened++
+        } else if put != 0 {
+          let other = (plan >> 29) & 1023
+          var name = other != 0 ? other : tag
+          var space = 0
+          if put == PUT or put == PUT_ALONE {
+            new = made
+            stays = put == PUT
+          } else if put < PUT_HERE {
+            let end_of = n.len() + WIDTH
+            while n.len() < end_of {
+              n.push(0)
+            }
+            stays = put == MAKE
+          } else {
+            // Inside <svg> and <math>, some names have capitals.
+            new = made
+            stays = not closes
+            space = put == PUT_SVG ? SVG : (put == PUT_MATH ? MATH : top & 3)
+            if space == SVG and name < known.KNOWN {
+              name = known.SVG_TAGS[name]
+            }
+            for k in 0..has {
+              let word = n[made + WIDTH + 2 * k] >> 2
+              if word < known.KNOWN {
+                var own = word
+                if space == SVG {
+                  own = known.SVG_ATTRIBUTES[word]
+                } else if word == known.DEFINITIONURL {
+                  own = known.DEFINITIONURL_CAMEL
+                }
+                n[made + WIDTH + 2 * k] = own << 2 | known.SPACES[word]
+              }
+            }
+          }
+          let holds = name == known.ANNOTATION_XML ? notes >> 12 & HOLDS_HTML : 0
+          n[new + WHAT] = name << NAME_AT | space << SPACE_AT | ELEMENT | holds
+          if new == made {
+            n[new + DATA] = (made + WIDTH) << COUNT_AT | has
+          }
+          n[new + PLACE] = place
+          item = entry(new, name, space)
+          if space == 0 {
+            if name == known.FORM and nested == 0 {
+              form = new
+            } else if name == known.HEAD and head == 0 {
+              head = new
+            } else if name == known.HTML or name == known.BODY {
+              let bit = name == known.HTML ? 1 : 2
+              room[bit - 1] = has
+              for k in 0..has {
+                let word = n[made + WIDTH + 2 * k] >> 2
+                seen[word] = seen[word] | bit
+              }
+            }
+          }
+          put = 0
+        } else {
+          // ---- or text, which joins the text before it
+          let piece = ref(text_from, text_to, in_more)
+          text_to = text_from
+          if prev != 0 and n[prev + WHAT] & KIND == TEXT {
+            let last = n[prev + LAST]
+            let old = last == 0 ? n[prev + DATA] : n[last]
+            if end(old) == from(piece) and old & 1 == in_more {
+              let joined = ref(from(old), end(piece), in_more)
+              if last == 0 {
+                n[prev + DATA] = joined
+              } else {
+                n[last] = joined
+              }
+            } else {
+              // In pieces until the end: a ref, and where the next is.
+              var tail = last
+              if tail == 0 {
+                tail = n.len()
+                n.push(old)
+                n.push(0)
+                n[prev + FIRST] = tail
+                pieced.push(prev)
+              }
+              let now = n.len()
+              n.push(piece)
+              n.push(0)
+              n[tail + 1] = now
+              n[prev + LAST] = now
+            }
+            continue
+          }
+          let end_of = n.len() + WIDTH
+          while n.len() < end_of {
+            n.push(0)
+          }
+          n[new + WHAT] = TEXT
+          n[new + DATA] = piece
+          n[new + PLACE] = place
+          stays = false
+        }
+
+        // ---- link it
+        n[new + PARENT] = into
+        n[new + PREV] = prev
+        n[new + NEXT] = before
+        if prev == 0 {
+          n[into + FIRST] = new
+        } else {
+          n[prev + NEXT] = new
+        }
+        if before == 0 {
+          n[into + LAST] = new
+        } else {
+          n[before + PREV] = new
+        }
+
+        // ---- and what follows goes inside
+        if stays {
+          if depth < stack.len() {
+            stack[depth] = item
+          } else {
+            stack.push(item)
+          }
+          depth++
+          let name = html_name(item)
+          if name != 0 and name < known.KNOWN {
+            open[name] += 1
+          }
+        }
+        if put == 0 and reopen >= count and plan & FORMAT != 0 and item != 0 and html_name(item) == tag and text_to == text_from {
+          // Remember it, to open it again; of four that are the same, only three.
+          n[new + WHAT] = n[new + WHAT] | OPEN
+          var alike = 0
+          var k = count - 1
+          while k >= 0 and list[k] != 0 {
+            if list[k] & NAMED == item & NAMED {
+              alike++
+            }
+            k -= 1
+          }
+          var sign = 0
+          if alike >= 3 {
+            sign = signature(n, s, more, new, set[SEED])
+            alike = 0
+            var oldest = -1
+            k = count - 1
+            while k >= 0 and list[k] != 0 {
+              if list[k] & NAMED == item & NAMED {
+                if signs[k] == 0 {
+                  signs[k] = signature(n, s, more, node(list[k]), set[SEED])
+                }
+                if signs[k] == sign {
+                  alike++
+                  oldest = k
+                }
+              }
+              k -= 1
+            }
+            if alike >= 3 {
+              count -= 1
+              for j in oldest..count {
+                list[j] = list[j + 1]
+                signs[j] = signs[j + 1]
+              }
+            }
+          }
+          if count - k <= set[MAX_DEPTH] {
+            if count < list.len() {
+              list[count] = item
+              signs[count] = sign
+            } else {
+              list.push(item)
+              signs.push(sign)
+            }
+            count++
+          }
+          plan = plan & ~FORMAT
+          reopen = count
+        }
+      }
+
+      // ========================================================== what comes after it
+
+      if plan & MARK != 0 {
+        if count < list.len() {
+          list[count] = 0
+          signs[count] = 0
+        } else {
+          list.push(0)
+          signs.push(0)
+        }
+        count++
+      }
+      if plan & SKIP_LINE != 0 {
+        skip_line = true
+      }
+      if plan & READS != 0 {
+        reading = plan & READS
+        reading_name = tag
+        if reading != READ_REST {
+          before_text = mode
+          mode = IN_TEXT
+        }
+      }
+    }
+  }
+
+  // ============================================================== the texts in pieces
+
+  for text in pieced {
+    let start = more.len()
+    var piece = n[text + FIRST]
+    while piece != 0 {
+      let whole = n[piece]
+      for k in from(whole)..end(whole) {
+        more.push(whole & 1 == 1 ? more[k] : s.byte(k))
+      }
+      piece = n[piece + 1]
+    }
+    n[text + FIRST] = 0
+    n[text + LAST] = 0
+    n[text + DATA] = ref(start, more.len(), 1)
+  }
+
+  // ============================================================== what's around the nodes
+
+  let at_names = n.len()
+  for number in names {
+    n.push(number)
+  }
+  let at_heads = n.len()
+  for number in heads {
+    n.push(number)
+  }
+  let at_more = n.len()
+  var word = 0
+  for k in 0..more.len() {
+    word = word | more[k] << 8 * (k & 7)
+    if k & 7 == 7 {
+      n.push(word)
+      word = 0
+    }
+  }
+  n.push(word)
+  n.push(at_names)
+  n.push(at_heads)
+  n.push(at_more)
+  n.push(more.len())
+  n.push(quirky)
+  n
+}
+
+// The bytes of `more` in what `build` gave.
+fn more_of(n: List[Int]) -> List[Byte] {
+  let bytes = n[n.len() - MORE_SIZE]
+  let start = n[n.len() - AT_MORE]
+  var more: List[Byte] = List.filled(bytes, 0)
+  for k in 0..bytes {
+    more[k] = (n[start + (k >> 3)] >> 8 * (k & 7)) & 255
+  }
+  more
+}

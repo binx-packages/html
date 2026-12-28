@@ -1,0 +1,143 @@
+/*
+  reading/plans.bx: what a token makes the reader do, as one number. An inner
+  part of the html package: use `import html`.
+
+  The standard says, for each of 20 places in a page and each kind of token,
+  a few steps to take. Nearly all of them are the same few, in the same
+  order. So a rule (rules_*.bx) is a function that changes nothing and gives
+  a plan, and `building.bx` carries plans out, always in this order:
+
+    UNDER_HEAD     put <head> back on the stack, until the end of the plan
+    depth          close the elements above a depth of the stack
+    UNMARK         forget the formatting up to the last marker
+    LEAVE, ENTER, SWAP   the list of templates' modes
+    RESET, GO      the next mode
+    an act         what few tokens do, and no two alike
+    REOPEN         open again the formatting that a block closed
+    a put          make an element, and link it to the page
+    FORMAT, MARK   remember it as formatting; put a marker
+    READ           its text has no tags inside
+    AGAIN          the same token, by the rules of the new mode
+*/
+
+// ================================================================ modes
+
+let INITIAL = 1
+let BEFORE_HTML = 2
+let BEFORE_HEAD = 3
+let IN_HEAD = 4
+let IN_NOSCRIPT = 5
+let AFTER_HEAD = 6
+let IN_BODY = 7
+let IN_TEXT = 8
+let IN_TABLE = 9
+let IN_CAPTION = 10
+let IN_COLGROUP = 11
+let IN_TBODY = 12
+let IN_ROW = 13
+let IN_CELL = 14
+let IN_TEMPLATE = 15
+let AFTER_BODY = 16
+let IN_FRAMESET = 17
+let AFTER_FRAMESET = 18
+let AT_END = 19          // after </html>
+let AT_FRAMES_END = 20
+let TOKENS = 21          // no page at all: each token as it is
+
+// ================================================================ tokens
+
+let IS_TEXT = 1
+let IS_START = 2
+let IS_END = 3
+let IS_COMMENT = 4
+let IS_DOCTYPE = 5
+let IS_INSTRUCTION = 6
+let IS_OVER = 7
+
+// ================================================================ what a rule may ask about
+
+let QUIRKS = 1           // a page of 1998: a <table> may be in a <p>
+let HAS_FORM = 2         // a <form> is open
+let IN_ANY_TEMPLATE = 4
+let SCRIPTING = 8        // <noscript> holds text
+let IN_SELECT = 16       // the text goes into a <select>
+let IS_HIDDEN = 32       // the token has type="hidden"
+let IS_COLORED = 64      // the token has a color, a face or a size
+let IS_SECOND = 128      // the rules see this token once more
+let HAS_HEAD = 256
+let IN_FRAGMENT = 512    // a piece of a page, not a whole one
+let MAY_FRAME = 1024     // nothing in the page yet that a <frameset> can't replace
+
+// ================================================================ a plan
+
+let NOTHING = 0
+
+let WRONG = 1            // the page has a mistake here
+let FOSTERED = 2         // what doesn't belong in a table goes before it
+let UNDER_HEAD = 4
+let UNMARK = 8
+let LEAVE = 16
+let RESET = 32
+let SWAP = 64
+let ENTER = 128
+
+// ---- one act
+
+let ACTS = 1792
+let ADOPT = 256          // close formatting that isn't closed in order
+let ADOPT_LINK = 512     // the same, before another <a>
+let TO_HTML = 768        // give the attributes to <html>
+let TO_BODY = 1024
+let FRAMES = 1280        // a <frameset> instead of the <body>
+let CLOSE_FORM = 1536
+let STOP = 1792
+
+let REOPEN = 2048
+
+// ---- one way to put it
+
+let PUTS = 28672
+let PUT = 4096           // and what follows goes inside
+let PUT_ALONE = 8192     // nothing goes inside: <br>
+let MAKE = 12288         // the element ARG, that nobody wrote
+let MAKE_ALONE = 16384
+let PUT_HERE = 20480     // in the namespace around it
+let PUT_SVG = 24576
+let PUT_MATH = 28672
+
+let FORMAT = 32768
+let MARK = 65536
+let NOT_FRAMES = 131072  // no <frameset> can come any more
+let FRAMES_OK = 262144
+let AGAIN = 524288
+let SKIP_LINE = 1048576  // a line break right after the tag isn't text
+
+// ---- its text has no tags inside
+
+let READS = 14680064
+let READ_TITLE = 2097152     // but references
+let READ_RAW = 4194304
+let READ_SCRIPT = 6291456
+let READ_REST = 8388608      // to the end of the page
+
+let GO_AT = 24
+let ARG_AT = 29
+let DEPTH_AT = 39
+
+// The next mode.
+@inline
+fn go(mode: Int) -> Int {
+  mode << 24
+}
+
+// The name that MAKE needs, or that the token has instead of its own.
+@inline
+fn arg(name: Int) -> Int {
+  name << 29
+}
+
+// Close elements until so many are open.
+@inline
+fn down_to(n: Int) -> Int {
+  (n + 1) << 39
+}

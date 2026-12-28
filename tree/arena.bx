@@ -1,0 +1,111 @@
+/*
+  tree/arena.bx: how a page is kept. An inner part of the html package: use
+  `import html`.
+
+  A page is one list of numbers. A node is WIDTH of them in a row, and its
+  number (the same as where it starts) is how others point to it. The page
+  itself is the node 0, so 0 in a link means "none". Attributes are in the
+  same list, two numbers each, wherever there was room.
+
+  Texts aren't copied: a ref says where one is, in the page's source or in
+  `more`, the bytes that aren't in the source as they are: decoded ones
+  (`&eacute;`), names of tags in small letters, and what the program put in.
+*/
+
+// ================================================================ a node
+
+let WHAT = 0         // its kind, its namespace, marks and its name's number
+let PARENT = 1
+let PREV = 2
+let NEXT = 3
+let FIRST = 4
+let LAST = 5
+let DATA = 6         // an element's attributes; the ref of any other's text
+let PLACE = 7        // where its tag starts in the source; a second ref
+let WIDTH = 8
+
+// ---- its kind, in the 4 lowest bits of WHAT
+
+let KIND = 15
+
+let GONE = 0
+let PAGE = 1
+let ELEMENT = 2
+let TEXT = 3
+let COMMENT = 4
+let DOCTYPE = 5      // PLACE: where the refs of its two addresses are
+let INSTRUCTION = 6  // `<?target data>`; PLACE: the ref of its target
+
+// ---- its namespace, in the next 2
+
+let SPACE = 48
+let SPACE_AT = 4
+
+let HTML = 0
+let SVG = 1
+let MATH = 2
+
+// ---- marks
+
+let OPEN = 64        // while reading: on the stack of open elements
+let SHARED = 128     // its attributes are another's too: copy before a change
+let HOLDS_HTML = 256 // an <annotation-xml> whose encoding says so
+let ENDS = 512       // in a list of tokens: an end tag
+let CLOSES = 1024    // in a list of tokens: `<br/>`
+
+// ---- the number of its name
+
+let NAME_AT = 12
+
+// ================================================================ attributes
+
+// DATA of an element: where its attributes start, and how many there are.
+let COUNT_AT = 24
+let COUNT = 16777215
+
+// An attribute is its name's number << 2, with its namespace, and a ref.
+let XLINK = 1
+let XML = 2
+let XMLNS = 3
+
+// ================================================================ refs
+
+// Where a text starts, how long it is, and 1 when it's in `more`.
+let FROM_AT = 31
+let LENGTH = 1073741823
+
+// No text at all: a doctype without an address.
+let MISSING = -1
+
+// The longest source: what's after isn't read.
+let MOST = 1073741823
+
+@inline
+fn ref(from: Int, to: Int, more: Int) -> Int {
+  from << 31 | (to - from) << 1 | more
+}
+
+@inline
+fn from(ref: Int) -> Int {
+  ref >> 31
+}
+
+@inline
+fn length(ref: Int) -> Int {
+  (ref >> 1) & 1073741823
+}
+
+@inline
+fn end(ref: Int) -> Int {
+  (ref >> 31) + ((ref >> 1) & 1073741823)
+}
+
+@inline
+fn name(what: Int) -> Int {
+  what >> 12
+}
+
+@inline
+fn is_element(what: Int) -> Bool {
+  (what & 15) == 2
+}

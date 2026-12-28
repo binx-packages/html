@@ -1,0 +1,147 @@
+/*
+  selecting/choose.bx: runs a selector's programs on a page. An inner part of
+  the html package: use `import html`.
+*/
+
+import selecting.parse.{Compiled, placed}
+import selecting.passes.{ASKED, ITSELF, ONE, QUIRKY, ROOT, SCOPE, WITHIN, holding, pick, pick_whole}
+import selecting.program.{
+  BESIDE,
+  HEADER,
+  HOLDS_TEXT,
+  INDEX,
+  INSIDE,
+  LANG,
+  LAST_INDEX,
+  NEEDS,
+  OTHER,
+  PARENTS,
+  PART,
+  PARTS,
+  TYPES,
+  WHOLE,
+}
+import tree.arena
+import tree.page.{Page}
+
+// Where to look.
+enum Where {
+  In               // in the node, not at the node itself
+  From             // the node too
+  Only             // at the node alone
+}
+
+// The program with the page's own numbers for names.
+private fn linked(p: Page, all: Compiled) -> List[List[Int]] {
+  var programs = all.programs
+  for k in 0..all.names.len() {
+    programs = placed(programs, all.spots[k], p.number(all.names[k]))
+  }
+  programs
+}
+
+// The bits of the `:contains(...)` parts, for each element in `root`.
+private fn marked(p: Page, program: List[Int], words: Bytes, root: Int) -> List[Int] {
+  var marks: List[Int] = []
+  for k in 0..program[PARTS] {
+    let part = HEADER + PART * k
+    if (program[part] >> 4) & 15 == HOLDS_TEXT {
+      let found = holding(p.nodes, p.source, p.more, words, program[part + OTHER], root)
+      marks = marks.len() == 0 ? List.filled(found.len(), 0) : marks
+      marks = with_bit(marks, found, k)
+    }
+  }
+  marks
+}
+
+private fn with_bit(marks: List[Int], found: List[Int], bit: Int) -> List[Int] {
+  var out = List.filled(marks.len(), 0)
+  for i in 0..marks.len() {
+    out[i] = marks[i] | found[i] << bit
+  }
+  out
+}
+
+// Everything that a node hangs in: the page (0), or the highest node of a part
+// that was taken out of it.
+fn top_of(n: List[Int], node: Int) -> Int {
+  var top = node
+  while n[top + arena.PARENT] != 0 {
+    top = n[top + arena.PARENT]
+  }
+  top == n[arena.FIRST] or n[top + arena.PREV] != 0 ? 0 : top
+}
+
+/*
+  The elements in a node that fit, as the page has them. `scope` is what
+  `:scope` stands for.
+*/
+fn choose(p: Page, all: Compiled, root: Int, place: Where, one: Bool, scope: Int) -> List[Int] {
+  var ask = List.filled(ASKED, 0)
+  ask[ITSELF] = match place {
+    In -> 0
+    From -> 1
+    Only -> 2
+  }
+  ask[ONE] = one ? 1 : 0
+  ask[SCOPE] = scope
+  ask[QUIRKY] = p.quirks
+
+  let programs = all.names.len() == 0 ? all.programs : linked(p, all)
+  var out: List[Int] = []
+  for program in programs {
+    let needs = program[NEEDS]
+    let beside = needs & BESIDE != 0 and (place != In or needs & PARENTS != 0)
+    ask[ROOT] = root
+    let found = if needs & WHOLE == 0 and not beside {
+      pick(p.nodes, p.source, p.more, program, all.words, ask)
+    } else {
+      // What's around the node counts too, unless nothing asks for it.
+      let around = PARENTS | LANG | INSIDE | (place == In ? 0 : BESIDE | INDEX | LAST_INDEX | TYPES)
+      ask[ROOT] = needs & around == 0 ? root : top_of(p.nodes, root)
+      ask[WITHIN] = root
+      let marks = marked(p, program, all.words, ask[ROOT])
+      pick_whole(p.nodes, p.source, p.more, program, all.words, ask, marks)
+    }
+    if programs.len() == 1 {
+      return found
+    }
+    out = both(out, found)
+  }
+  let sorted = in_order(p.nodes, out, root)
+  one and sorted.len() > 1 ? [sorted[0]] : sorted
+}
+
+private fn both(a: List[Int], b: List[Int]) -> List[Int] {
+  var out = a
+  for node in b {
+    out.push(node)
+  }
+  out
+}
+
+// These nodes, all in `root`, once each and as the page has them.
+fn in_order(n: List[Int], some: List[Int], root: Int) -> List[Int] {
+  var marks = List.filled(n.len() / arena.WIDTH + 1, 0)
+  for node in some {
+    marks[node / arena.WIDTH] = 1
+  }
+  var out: List[Int] = []
+  var node = root
+  while true {
+    if marks[node / arena.WIDTH] == 1 {
+      out.push(node)
+    }
+    if n[node + arena.FIRST] != 0 {
+      node = n[node + arena.FIRST]
+      continue
+    }
+    while node != root and n[node + arena.NEXT] == 0 {
+      node = n[node + arena.PARENT]
+    }
+    if node == root {
+      return out
+    }
+    node = n[node + arena.NEXT]
+  }
+}

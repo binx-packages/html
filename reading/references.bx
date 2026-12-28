@@ -1,0 +1,179 @@
+/*
+  reading/references.bx: `&eacute;`, `&#233;` and `&#xE9;`. An inner part of the
+  html package: use `import html`.
+*/
+
+import names.entities
+import reading.scanning.{at, is_digit, is_letter}
+
+/*
+  The reference that starts at `from`, at its `&`, in a text that goes to `end`:
+  0 when it isn't one. Otherwise
+
+    one character   length << 22 | character << 1
+    two             length << 43 | second << 22 | first << 1 | 1
+
+  In an attribute, `&copy=1` isn't one: an address had it before HTML did.
+*/
+@noinline
+fn reference(s: Bytes, from: Int, end: Int, attribute: Bool) -> Int {
+  let first = from + 1 < end ? s.byte(from + 1) : -1
+  if first == 35 {
+    return numeric(s, from, end)
+  }
+  if not (is_letter(first) or is_digit(first)) {
+    return 0
+  }
+
+  // A whole name, with its `;`.
+  var h = 2166136261
+  var i = from + 1
+  while i < end and i - from <= entities.LONGEST and (is_letter(s.byte(i)) or is_digit(s.byte(i))) {
+    h = ((h ^ s.byte(i)) * 16777619) & 4294967295
+    i++
+  }
+  if i < end and s.byte(i) == 59 {
+    let found = named(s, from + 1, i, h)
+    if found != 0 {
+      return written(entities.VALUES[found], i + 1 - from)
+    }
+  }
+
+  // The old names that work without it: the longest that fits.
+  var size = i - from - 1
+  if size > entities.LONGEST_SHORT {
+    size = entities.LONGEST_SHORT
+  }
+  while size >= 2 {
+    h = 2166136261
+    for k in 0..size {
+      h = ((h ^ s.byte(from + 1 + k)) * 16777619) & 4294967295
+    }
+    let found = named(s, from + 1, from + 1 + size, h)
+    if found != 0 and entities.VALUES[found] & entities.SHORT != 0 {
+      let next = from + 1 + size < end ? s.byte(from + 1 + size) : -1
+      if attribute and (next == 61 or is_letter(next) or is_digit(next)) {
+        return 0
+      }
+      return written(entities.VALUES[found], size + 1)
+    }
+    size -= 1
+  }
+  0
+}
+
+@inline
+private fn written(value: Int, length: Int) -> Int {
+  let second = (value >> 21) & 2097151
+  let first = value & 2097151
+  second == 0 ? length << 22 | first << 1 : length << 43 | second << 22 | first << 1 | 1
+}
+
+// The number of the name between two places, or 0.
+private fn named(s: Bytes, from: Int, to: Int, hash: Int) -> Int {
+  var slot = hash & 4095
+  while true {
+    let number = entities.SLOTS[slot]
+    if number == 0 {
+      return 0
+    }
+    let start = entities.STARTS[number]
+    if entities.STARTS[number + 1] - start - 1 == to - from {
+      var i = 0
+      while i < to - from and entities.NAMES.byte(start + i) == s.byte(from + i) {
+        i++
+      }
+      if i == to - from {
+        return number
+      }
+    }
+    slot = (slot + 1) & 4095
+  }
+}
+
+// What the numbers 128 to 159 are, since Windows wrote them so.
+let WINDOWS = [
+  8364, 129, 8218, 402, 8222, 8230, 8224, 8225, 710, 8240, 352, 8249, 338, 141, 381, 143, 144, 8216, 8217,
+  8220, 8221, 8226, 8211, 8212, 732, 8482, 353, 8250, 339, 157, 382, 376
+]
+
+private fn numeric(s: Bytes, from: Int, end: Int) -> Int {
+  var i = from + 2
+  let x = i < end ? s.byte(i) | 32 : 0
+  let base = x == 120 ? 16 : 10
+  if base == 16 {
+    i++
+  }
+  let start = i
+  var number = 0
+  while i < end {
+    let digit = hex(s.byte(i))
+    if digit < 0 or digit >= base {
+      break
+    }
+    if number < 1114112 {
+      number = number * base + digit
+    }
+    i++
+  }
+  if i == start {
+    return 0
+  }
+  if at(s, i) == 59 and i < end {
+    i++
+  }
+  if number >= 128 and number <= 159 {
+    number = WINDOWS[number - 128]
+  }
+  if number == 0 or number > 1114111 or (number >= 55296 and number <= 57343) {
+    number = 65533
+  }
+  (i - from) << 22 | number << 1
+}
+
+@inline
+fn hex(b: Int) -> Int {
+  if is_digit(b) {
+    b - 48
+  } else if (b | 32) >= 97 and (b | 32) <= 102 {
+    (b | 32) - 87
+  } else {
+    -1
+  }
+}
+
+// How many bytes the answer of `reference` takes in the source.
+@inline
+fn taken(found: Int) -> Int {
+  found & 1 == 1 ? found >> 43 : found >> 22
+}
+
+/*
+  A character's bytes in UTF-8, the first in the lowest 8 bits; the count is
+  `size`.
+*/
+fn utf8(c: Int) -> Int {
+  if c < 128 {
+    c
+  } else if c < 2048 {
+    192 | c >> 6 | (128 | c & 63) << 8
+  } else if c < 65536 {
+    224 | c >> 12 | (128 | (c >> 6) & 63) << 8 | (128 | c & 63) << 16
+  } else {
+    240 | c >> 18 | (128 | (c >> 12) & 63) << 8 | (128 | (c >> 6) & 63) << 16 | (128 | c & 63) << 24
+  }
+}
+
+// U+FFFD, which stands for a NUL: its bytes, as the next function gives them.
+let NOTHING_THERE = 12435439
+
+// The bytes of what a reference stands for, the first one lowest.
+fn bytes_of(found: Int) -> Int {
+  let first = utf8((found >> 1) & 2097151)
+  if found & 1 == 0 {
+    return first
+  }
+  let c = (found >> 1) & 2097151
+  let size = c < 128 ? 8 : (c < 2048 ? 16 : (c < 65536 ? 24 : 32))
+  first | utf8((found >> 22) & 2097151) << size
+}

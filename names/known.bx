@@ -1,0 +1,543 @@
+/*
+  names/known.bx: the names that HTML's rules speak of, each with a number, and
+  what the rules say of each. Written by tools/names.py: change that, not this.
+
+  A name that isn't here gets a number too, from 437 up, when a page has it.
+*/
+
+// How many names are known: the numbers below this one.
+let KNOWN = 437
+
+// ================================================================ numbers
+
+let ADDRESS = 1
+let APPLET = 2
+let AREA = 3
+let ARTICLE = 4
+let ASIDE = 5
+let BASE = 6
+let BASEFONT = 7
+let BGSOUND = 8
+let BLOCKQUOTE = 9
+let BODY = 10
+let BR = 11
+let BUTTON = 12
+let CAPTION = 13
+let CENTER = 14
+let COL = 15
+let COLGROUP = 16
+let DD = 17
+let DETAILS = 18
+let DIR = 19
+let DIV = 20
+let DL = 21
+let DT = 22
+let EMBED = 23
+let FIELDSET = 24
+let FIGCAPTION = 25
+let FIGURE = 26
+let FOOTER = 27
+let FORM = 28
+let FRAME = 29
+let FRAMESET = 30
+let H1 = 31
+let H2 = 32
+let H3 = 33
+let H4 = 34
+let H5 = 35
+let H6 = 36
+let HEAD = 37
+let HEADER = 38
+let HGROUP = 39
+let HR = 40
+let HTML = 41
+let IFRAME = 42
+let IMG = 43
+let INPUT = 44
+let KEYGEN = 45
+let LI = 46
+let LINK = 47
+let LISTING = 48
+let MAIN = 49
+let MARQUEE = 50
+let MENU = 51
+let META = 52
+let NAV = 53
+let NOEMBED = 54
+let NOFRAMES = 55
+let NOSCRIPT = 56
+let OBJECT = 57
+let OL = 58
+let P = 59
+let PARAM = 60
+let PLAINTEXT = 61
+let PRE = 62
+let SCRIPT = 63
+let SEARCH = 64
+let SECTION = 65
+let SELECT = 66
+let SOURCE = 67
+let STYLE = 68
+let SUMMARY = 69
+let TABLE = 70
+let TBODY = 71
+let TD = 72
+let TEMPLATE = 73
+let TEXTAREA = 74
+let TFOOT = 75
+let TH = 76
+let THEAD = 77
+let TITLE = 78
+let TR = 79
+let TRACK = 80
+let UL = 81
+let WBR = 82
+let XMP = 83
+let A = 84
+let B = 85
+let BIG = 86
+let CODE = 87
+let EM = 88
+let FONT = 89
+let I = 90
+let NOBR = 91
+let S = 92
+let SMALL = 93
+let STRIKE = 94
+let STRONG = 95
+let TT = 96
+let U = 97
+let OPTGROUP = 98
+let OPTION = 99
+let RB = 100
+let RP = 101
+let RT = 102
+let RTC = 103
+let ABBR = 111
+let ACRONYM = 112
+let AUDIO = 113
+let BDI = 114
+let BDO = 115
+let CANVAS = 116
+let CITE = 117
+let DATA = 118
+let DATALIST = 119
+let DEL = 120
+let DFN = 121
+let DIALOG = 109
+let FENCEDFRAME = 122
+let IMAGE = 123
+let INS = 124
+let KBD = 125
+let LABEL = 126
+let LEGEND = 110
+let MAP = 127
+let MARK = 128
+let METER = 129
+let OUTPUT = 130
+let PICTURE = 131
+let PORTAL = 132
+let PROGRESS = 133
+let Q = 134
+let RUBY = 104
+let SAMP = 135
+let SLOT = 136
+let SPAN = 105
+let SUB = 106
+let SUP = 107
+let TIME = 137
+let VAR = 108
+let VIDEO = 138
+let SELECTEDCONTENT = 139
+let SVG = 140
+let MATH = 141
+let MI = 142
+let MO = 143
+let MN = 144
+let MS = 145
+let MTEXT = 146
+let ANNOTATION_XML = 147
+let MGLYPH = 148
+let MALIGNMARK = 149
+let DESC = 150
+let FOREIGNOBJECT = 151
+let PATH = 152
+let CIRCLE = 153
+let RECT = 154
+let G = 155
+let USE = 156
+let DEFS = 157
+let LINE = 158
+let POLYGON = 159
+let POLYLINE = 160
+let ELLIPSE = 161
+let STOP = 162
+let SYMBOL = 163
+let MROW = 164
+let MFRAC = 165
+let MSUP = 166
+let MSUB = 167
+let SEMANTICS = 168
+let ANNOTATION = 169
+let TYPE = 174
+let COLOR = 179
+let FACE = 180
+let SIZE = 181
+let ENCODING = 182
+let ID = 170
+let CLASS = 171
+let HREF = 172
+let SRC = 173
+let REL = 178
+let LANG = 188
+let NAME = 176
+let VALUE = 175
+let CHECKED = 193
+let DISABLED = 192
+let SELECTED = 194
+let CHARSET = 183
+let CONTENT = 177
+let HTTP_EQUIV = 184
+let DEFINITIONURL = 342
+let DEFINITIONURL_CAMEL = 436
+let TARGET = 197
+let XML_LANG = 246
+let SRCSET = 201
+
+// ================================================================ what each one is, as bits
+
+// Closes no more than itself.
+let IS_SPECIAL = 1
+// What's open outside it isn't in scope inside.
+let IS_SCOPE = 2
+// Reopened after a block closes it.
+let IS_FORMATTING = 4
+// Its end tag can be left out.
+let IS_IMPLIED = 8
+// The same, when a template ends.
+let IS_THOROUGH = 16
+// Written without an end tag.
+let IS_VOID = 32
+// Its text is written as it is.
+let IS_RAW = 64
+// Ends SVG and MathML.
+let IS_BREAKOUT = 128
+// H1 to h6.
+let IS_HEADING = 256
+// What doesn't belong in it goes before the table.
+let IS_FOSTER = 512
+// May still be open at the end of the page.
+let IS_END_OK = 1024
+// Ends the scope of an li.
+let IS_LISTS = 2048
+// Ends the scope of a table's parts.
+let IS_TABLE_SCOPE = 4096
+// On lines of its own in readable HTML.
+let IS_LINES = 8192
+
+let FLAGS = [
+  0, 8193, 3, 33, 8193, 8193, 8225, 33, 33, 8321, 9345, 161, 1, 8211, 8321, 8225, 8209, 9369,
+  8193, 8193, 8321, 8321, 9369, 161, 8193, 8193, 8193, 8193, 8193, 8225, 8193, 8577, 8577, 8577,
+  8577, 8577, 8577, 8321, 8193, 8193, 8353, 13315, 65, 161, 33, 33, 9369, 8225, 8321, 8193, 3,
+  8321, 8353, 8193, 65, 8257, 1, 3, 10369, 9369, 33, 65, 8321, 8257, 8193, 8193, 3, 33, 8257,
+  8193, 12931, 9745, 9235, 12291, 1, 9745, 9235, 9745, 8193, 9745, 33, 10369, 33, 65, 4, 132,
+  132, 132, 132, 4, 132, 132, 132, 132, 132, 132, 132, 132, 9240, 9240, 1048, 1048, 1048, 1048,
+  128, 128, 128, 128, 128, 8192, 8192, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+]
+
+// ================================================================ what its start tag does inside <body>
+
+let ON_OTHER = 0
+let ON_HTML = 1
+let ON_FOR_HEAD = 2
+let ON_BODY = 3
+let ON_FRAMES = 4
+let ON_BLOCK = 5
+let ON_TITLES = 6
+let ON_PRE = 7
+let ON_FORM = 8
+let ON_LI = 9
+let ON_DD = 10
+let ON_PLAIN = 11
+let ON_BUTTON = 12
+let ON_LINK = 13
+let ON_FORMAT = 14
+let ON_NOBR = 15
+let ON_OBJECT = 16
+let ON_TABLE = 17
+let ON_ALONE = 18
+let ON_INPUT = 19
+let ON_PARAM = 20
+let ON_RULER = 21
+let ON_IMAGE = 22
+let ON_TEXTAREA = 23
+let ON_XMP = 24
+let ON_IFRAME = 25
+let ON_NOEMBED = 26
+let ON_NOSCRIPT = 27
+let ON_SELECT = 28
+let ON_OPTION = 29
+let ON_OPTGROUP = 30
+let ON_RB = 31
+let ON_RP = 32
+let ON_MATH = 33
+let ON_SVG = 34
+let ON_OUTSIDE = 35
+
+let ON_START = [
+  0, 5, 16, 18, 5, 5, 2, 2, 2, 5, 3, 18, 12, 35, 5, 35, 35, 10, 5, 5, 5, 5, 10, 18, 5, 5, 5, 5,
+  8, 35, 4, 6, 6, 6, 6, 6, 6, 35, 5, 5, 21, 1, 25, 18, 19, 18, 9, 2, 7, 5, 16, 5, 2, 5, 26, 2,
+  27, 16, 5, 5, 20, 11, 7, 2, 5, 5, 28, 20, 2, 5, 17, 35, 35, 2, 23, 35, 35, 35, 2, 35, 20, 5,
+  18, 24, 13, 14, 14, 14, 14, 14, 14, 15, 14, 14, 14, 14, 14, 14, 30, 29, 31, 32, 32, 31, 0, 0,
+  0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 22, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 34, 33, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+]
+
+// ================================================================ and its end tag
+
+let ON_END_OTHER = 0
+let ON_END_BODY = 1
+let ON_END_HTML = 2
+let ON_END_BLOCK = 3
+let ON_END_FORM = 4
+let ON_END_P = 5
+let ON_END_LI = 6
+let ON_END_DD = 7
+let ON_END_TITLES = 8
+let ON_END_FORMAT = 9
+let ON_END_OBJECT = 10
+let ON_END_BR = 11
+let ON_END_TEMPLATE = 12
+
+let ON_END = [
+  0, 3, 10, 0, 3, 3, 0, 0, 0, 3, 1, 11, 3, 0, 3, 0, 0, 7, 3, 3, 3, 3, 7, 0, 3, 3, 3, 3, 4, 0, 0,
+  8, 8, 8, 8, 8, 8, 0, 3, 3, 0, 2, 0, 0, 0, 0, 6, 0, 3, 3, 10, 3, 0, 3, 0, 0, 0, 10, 3, 5, 0, 0,
+  3, 0, 3, 3, 3, 0, 0, 3, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 9, 9, 9, 9, 9, 9, 9, 9, 9,
+  9, 9, 9, 9, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0
+]
+
+// ================================================================ capitals and namespaces in SVG and MathML
+
+// `foreignobject` is foreignObject inside <svg>.
+let SVG_TAGS = [
+  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+  26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
+  49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71,
+  72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94,
+  95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114,
+  115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133,
+  134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152,
+  153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171,
+  172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190,
+  191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209,
+  210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228,
+  229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247,
+  248, 343, 344, 345, 346, 347, 348, 349, 350, 351, 352, 353, 354, 355, 356, 357, 358, 359, 360,
+  361, 362, 363, 364, 365, 366, 367, 368, 369, 370, 371, 372, 373, 374, 151, 375, 376, 377, 378,
+  286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299, 300, 301, 302, 303, 304,
+  305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315, 316, 317, 318, 319, 320, 321, 322, 323,
+  324, 325, 326, 327, 328, 329, 330, 331, 332, 333, 334, 335, 336, 337, 338, 339, 340, 341, 342,
+  343, 344, 345, 346, 347, 348, 349, 350, 351, 352, 353, 354, 355, 356, 357, 358, 359, 360, 361,
+  362, 363, 364, 365, 366, 367, 368, 369, 370, 371, 372, 373, 374, 375, 376, 377, 378, 379, 380,
+  381, 382, 383, 384, 385, 386, 387, 388, 389, 390, 391, 392, 393, 394, 395, 396, 397, 398, 399,
+  400, 401, 402, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413, 414, 415, 416, 417, 418,
+  419, 420, 421, 422, 423, 424, 425, 426, 427, 428, 429, 430, 431, 432, 433, 434, 435, 436
+]
+
+// `viewbox` is viewBox.
+let SVG_ATTRIBUTES = [
+  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+  26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
+  49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71,
+  72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94,
+  95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114,
+  115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133,
+  134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152,
+  153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171,
+  172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190,
+  191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209,
+  210, 211, 212, 213, 214, 215, 216, 217, 218, 431, 220, 221, 222, 223, 224, 225, 226, 227, 228,
+  229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247,
+  248, 249, 250, 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 261, 262, 263, 264, 265, 266,
+  267, 268, 269, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 375, 283, 284, 285,
+  379, 380, 381, 382, 383, 384, 385, 386, 387, 388, 389, 390, 391, 392, 393, 394, 395, 396, 397,
+  398, 399, 400, 401, 402, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413, 414, 415, 416,
+  417, 418, 419, 420, 421, 422, 423, 424, 425, 426, 427, 428, 429, 430, 432, 433, 434, 435, 342,
+  343, 344, 345, 346, 347, 348, 349, 350, 351, 352, 353, 354, 355, 356, 357, 358, 359, 360, 361,
+  362, 363, 364, 365, 366, 367, 368, 369, 370, 371, 372, 373, 374, 375, 376, 377, 378, 379, 380,
+  381, 382, 383, 384, 385, 386, 387, 388, 389, 390, 391, 392, 393, 394, 395, 396, 397, 398, 399,
+  400, 401, 402, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413, 414, 415, 416, 417, 418,
+  419, 420, 421, 422, 423, 424, 425, 426, 427, 428, 429, 430, 431, 432, 433, 434, 435, 436
+]
+
+// 1 for xlink's, 2 for xml's, 3 for xmlns's.
+let SPACES = [
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 2, 2,
+  3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0
+]
+
+// ================================================================ the names
+
+// All of them, one after the other; where each one starts; and where to look
+// for the one with a given hash.
+let NAMES = """
+  address applet area article aside base basefont bgsound blockquote body br button caption center col
+  colgroup dd details dir div dl dt embed fieldset figcaption figure footer form frame frameset h1 h2
+  h3 h4 h5 h6 head header hgroup hr html iframe img input keygen li link listing main marquee menu
+  meta nav noembed noframes noscript object ol p param plaintext pre script search section select
+  source style summary table tbody td template textarea tfoot th thead title tr track ul wbr xmp a b
+  big code em font i nobr s small strike strong tt u optgroup option rb rp rt rtc ruby span sub sup
+  var dialog legend abbr acronym audio bdi bdo canvas cite data datalist del dfn fencedframe image ins
+  kbd label map mark meter output picture portal progress q samp slot time video selectedcontent svg
+  math mi mo mn ms mtext annotation-xml mglyph malignmark desc foreignObject path circle rect g use
+  defs line polygon polyline ellipse stop symbol mrow mfrac msup msub semantics annotation id class
+  href src type value name content rel color face size encoding charset http-equiv alt width height
+  lang action method placeholder disabled checked selected for role target onclick media sizes srcset
+  loading tabindex aria-label aria-hidden data-id property integrity crossorigin async defer colspan
+  rowspan align maxlength required readonly autocomplete viewbox fill stroke stroke-width d x y cx cy
+  r points transform xmlns itemprop itemtype itemscope datetime open hidden multiple xlink:actuate
+  xlink:arcrole xlink:href xlink:role xlink:show xlink:title xlink:type xml:lang xml:space xmlns:xlink
+  altglyph altglyphdef altglyphitem animatecolor animatemotion animatetransform clippath feblend
+  fecolormatrix fecomponenttransfer fecomposite feconvolvematrix fediffuselighting fedisplacementmap
+  fedistantlight fedropshadow feflood fefunca fefuncb fefuncg fefuncr fegaussianblur feimage femerge
+  femergenode femorphology feoffset fepointlight fespecularlighting fespotlight fetile feturbulence
+  foreignobject glyphref lineargradient radialgradient textpath attributename attributetype
+  basefrequency baseprofile calcmode clippathunits diffuseconstant edgemode filterunits
+  gradienttransform gradientunits kernelmatrix kernelunitlength keypoints keysplines keytimes
+  lengthadjust limitingconeangle markerheight markerunits markerwidth maskcontentunits maskunits
+  numoctaves pathlength patterncontentunits patterntransform patternunits pointsatx pointsaty
+  pointsatz preservealpha preserveaspectratio primitiveunits refx refy repeatcount repeatdur
+  requiredextensions requiredfeatures specularconstant specularexponent spreadmethod startoffset
+  stddeviation stitchtiles surfacescale systemlanguage tablevalues targetx targety textlength
+  viewtarget xchannelselector ychannelselector zoomandpan definitionurl altGlyph altGlyphDef
+  altGlyphItem animateColor animateMotion animateTransform clipPath feBlend feColorMatrix
+  feComponentTransfer feComposite feConvolveMatrix feDiffuseLighting feDisplacementMap feDistantLight
+  feDropShadow feFlood feFuncA feFuncB feFuncG feFuncR feGaussianBlur feImage feMerge feMergeNode
+  feMorphology feOffset fePointLight feSpecularLighting feSpotLight feTile feTurbulence glyphRef
+  linearGradient radialGradient textPath attributeName attributeType baseFrequency baseProfile
+  calcMode clipPathUnits diffuseConstant edgeMode filterUnits gradientTransform gradientUnits
+  kernelMatrix kernelUnitLength keyPoints keySplines keyTimes lengthAdjust limitingConeAngle
+  markerHeight markerUnits markerWidth maskContentUnits maskUnits numOctaves pathLength
+  patternContentUnits patternTransform patternUnits pointsAtX pointsAtY pointsAtZ preserveAlpha
+  preserveAspectRatio primitiveUnits refX refY repeatCount repeatDur requiredExtensions
+  requiredFeatures specularConstant specularExponent spreadMethod startOffset stdDeviation stitchTiles
+  surfaceScale systemLanguage tableValues targetX targetY textLength viewBox viewTarget
+  xChannelSelector yChannelSelector zoomAndPan definitionURL
+  """
+
+let STARTS = [
+  0, 0, 8, 15, 20, 28, 34, 39, 48, 56, 67, 72, 75, 82, 90, 97, 101, 110, 113, 121, 125, 129,
+  132, 135, 141, 150, 161, 168, 175, 180, 186, 195, 198, 201, 204, 207, 210, 213, 218, 225, 232,
+  235, 240, 247, 251, 257, 264, 267, 272, 280, 285, 293, 298, 303, 307, 315, 324, 333, 340, 343,
+  345, 351, 361, 365, 372, 379, 387, 394, 401, 407, 415, 421, 427, 430, 439, 448, 454, 457, 463,
+  469, 472, 478, 481, 485, 489, 491, 493, 497, 502, 505, 510, 512, 517, 519, 525, 532, 539, 542,
+  544, 553, 560, 563, 566, 569, 573, 578, 583, 587, 591, 595, 602, 609, 614, 622, 628, 632, 636,
+  643, 648, 653, 662, 666, 670, 682, 688, 692, 696, 702, 706, 711, 717, 724, 732, 739, 748, 750,
+  755, 760, 765, 771, 787, 791, 796, 799, 802, 805, 808, 814, 829, 836, 847, 852, 866, 871, 878,
+  883, 885, 889, 894, 899, 907, 916, 924, 929, 936, 941, 947, 952, 957, 967, 978, 981, 987, 992,
+  996, 1001, 1007, 1012, 1020, 1024, 1030, 1035, 1040, 1049, 1057, 1068, 1072, 1078, 1085, 1090,
+  1097, 1104, 1116, 1125, 1133, 1142, 1146, 1151, 1158, 1166, 1172, 1178, 1185, 1193, 1202,
+  1213, 1225, 1233, 1242, 1252, 1264, 1270, 1276, 1284, 1292, 1298, 1308, 1317, 1326, 1339,
+  1347, 1352, 1359, 1372, 1374, 1376, 1378, 1381, 1384, 1386, 1393, 1403, 1409, 1418, 1427,
+  1437, 1446, 1451, 1458, 1467, 1481, 1495, 1506, 1517, 1528, 1540, 1551, 1560, 1570, 1582,
+  1591, 1603, 1616, 1629, 1643, 1660, 1669, 1677, 1691, 1711, 1723, 1740, 1758, 1776, 1791,
+  1804, 1812, 1820, 1828, 1836, 1844, 1859, 1867, 1875, 1887, 1900, 1909, 1922, 1941, 1953,
+  1960, 1973, 1987, 1996, 2011, 2026, 2035, 2049, 2063, 2077, 2089, 2098, 2112, 2128, 2137,
+  2149, 2167, 2181, 2194, 2211, 2221, 2232, 2241, 2254, 2272, 2285, 2297, 2309, 2326, 2336,
+  2347, 2358, 2378, 2395, 2408, 2418, 2428, 2438, 2452, 2472, 2487, 2492, 2497, 2509, 2519,
+  2538, 2555, 2572, 2589, 2602, 2614, 2627, 2639, 2652, 2667, 2679, 2687, 2695, 2706, 2717,
+  2734, 2751, 2762, 2776, 2785, 2797, 2810, 2823, 2837, 2854, 2863, 2871, 2885, 2905, 2917,
+  2934, 2952, 2970, 2985, 2998, 3006, 3014, 3022, 3030, 3038, 3053, 3061, 3069, 3081, 3094,
+  3103, 3116, 3135, 3147, 3154, 3167, 3176, 3191, 3206, 3215, 3229, 3243, 3257, 3269, 3278,
+  3292, 3308, 3317, 3329, 3347, 3361, 3374, 3391, 3401, 3412, 3421, 3434, 3452, 3465, 3477,
+  3489, 3506, 3516, 3527, 3538, 3558, 3575, 3588, 3598, 3608, 3618, 3632, 3652, 3667, 3672,
+  3677, 3689, 3699, 3718, 3735, 3752, 3769, 3782, 3794, 3807, 3819, 3832, 3847, 3859, 3867,
+  3875, 3886, 3894, 3905, 3922, 3939, 3950, 3964
+]
+
+let SLOTS = [
+  101, 171, 362, 79, 328, 0, 0, 420, 165, 251, 0, 0, 0, 385, 320, 0, 97, 0, 341, 0, 0, 0, 0,
+  350, 0, 0, 274, 75, 0, 0, 0, 410, 150, 361, 310, 0, 0, 0, 426, 0, 0, 0, 0, 0, 0, 0, 351, 0, 0,
+  0, 0, 0, 0, 17, 45, 0, 246, 0, 0, 0, 80, 0, 0, 0, 0, 365, 0, 0, 0, 72, 0, 0, 197, 0, 0, 50, 0,
+  0, 0, 0, 0, 431, 387, 436, 166, 100, 0, 0, 0, 0, 0, 0, 147, 185, 389, 0, 38, 0, 0, 0, 110, 7,
+  13, 0, 169, 0, 83, 0, 0, 423, 0, 0, 0, 12, 15, 223, 371, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  390, 0, 0, 14, 0, 148, 224, 55, 153, 159, 288, 93, 412, 424, 0, 313, 0, 300, 305, 0, 0, 0, 0,
+  0, 306, 0, 0, 0, 0, 9, 0, 128, 149, 215, 0, 273, 0, 0, 54, 0, 64, 0, 0, 0, 0, 0, 275, 0, 0,
+  343, 0, 0, 11, 0, 202, 256, 109, 57, 316, 0, 0, 111, 107, 248, 0, 0, 0, 0, 0, 0, 5, 0, 236,
+  355, 0, 65, 21, 379, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 34, 172, 360, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  241, 0, 198, 0, 0, 0, 0, 0, 0, 262, 356, 0, 0, 0, 87, 156, 0, 204, 0, 0, 368, 0, 0, 200, 0, 0,
+  0, 0, 403, 392, 43, 0, 0, 154, 0, 26, 78, 0, 0, 323, 370, 0, 0, 0, 0, 0, 0, 106, 280, 0, 0, 0,
+  337, 0, 0, 382, 0, 0, 61, 373, 0, 336, 222, 0, 381, 0, 0, 0, 0, 0, 84, 349, 0, 0, 428, 0, 398,
+  0, 115, 125, 143, 152, 0, 237, 51, 394, 399, 0, 0, 268, 372, 0, 0, 0, 3, 427, 46, 0, 0, 0, 0,
+  0, 0, 174, 408, 0, 363, 240, 0, 1, 433, 0, 233, 0, 0, 0, 0, 0, 181, 254, 0, 0, 267, 139, 282,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 218, 416, 0, 359, 311, 253, 0, 178, 8, 10, 96, 272, 0, 95, 295,
+  0, 289, 0, 0, 0, 0, 92, 0, 0, 264, 0, 0, 0, 345, 261, 132, 0, 0, 0, 141, 235, 2, 31, 435, 19,
+  0, 0, 0, 0, 113, 0, 0, 164, 0, 0, 0, 0, 42, 321, 0, 329, 0, 29, 184, 0, 0, 284, 0, 0, 0, 413,
+  405, 0, 307, 27, 36, 102, 326, 364, 0, 0, 86, 0, 0, 0, 0, 0, 205, 317, 338, 375, 415, 90, 135,
+  0, 0, 151, 173, 82, 0, 0, 0, 0, 0, 0, 163, 0, 0, 0, 285, 332, 287, 67, 0, 301, 0, 0, 0, 0, 48,
+  263, 0, 0, 0, 402, 85, 176, 0, 281, 0, 0, 0, 0, 98, 257, 0, 182, 404, 53, 291, 294, 374, 0, 0,
+  0, 0, 123, 74, 247, 296, 0, 386, 0, 0, 0, 0, 0, 0, 155, 232, 16, 49, 260, 73, 418, 0, 114,
+  210, 0, 0, 0, 0, 0, 0, 168, 290, 0, 196, 266, 0, 0, 0, 226, 186, 216, 293, 0, 0, 367, 334, 0,
+  158, 203, 325, 112, 0, 0, 66, 292, 213, 0, 0, 60, 0, 0, 0, 0, 383, 0, 250, 417, 0, 0, 0, 0, 0,
+  279, 0, 0, 0, 0, 209, 133, 303, 220, 358, 120, 167, 255, 0, 23, 312, 315, 145, 347, 376, 0, 0,
+  0, 0, 179, 0, 324, 0, 134, 0, 117, 0, 0, 119, 297, 244, 0, 0, 0, 122, 0, 47, 0, 245, 33, 0, 0,
+  0, 103, 116, 0, 0, 0, 212, 0, 259, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 309, 0, 0, 0, 0, 0, 0,
+  183, 0, 0, 0, 0, 89, 76, 269, 0, 419, 25, 0, 0, 0, 77, 0, 0, 0, 0, 0, 201, 0, 140, 432, 0, 0,
+  118, 0, 346, 0, 0, 0, 0, 0, 0, 0, 0, 0, 277, 0, 384, 0, 378, 0, 242, 380, 344, 0, 0, 208, 348,
+  0, 0, 0, 105, 0, 429, 0, 0, 193, 0, 207, 0, 0, 0, 0, 330, 395, 0, 0, 0, 0, 0, 0, 160, 68, 0,
+  366, 0, 0, 0, 0, 0, 30, 0, 170, 271, 407, 0, 0, 162, 0, 0, 0, 331, 0, 0, 286, 0, 0, 0, 406,
+  219, 393, 0, 225, 0, 58, 270, 0, 0, 430, 0, 0, 0, 0, 189, 0, 0, 0, 199, 130, 22, 192, 333,
+  304, 354, 0, 0, 0, 0, 0, 0, 265, 0, 249, 69, 0, 228, 0, 124, 258, 0, 0, 230, 0, 0, 39, 0, 0,
+  0, 0, 299, 421, 0, 0, 327, 397, 319, 0, 0, 0, 0, 0, 0, 190, 283, 400, 401, 81, 221, 425, 0, 0,
+  0, 0, 211, 0, 0, 340, 40, 0, 414, 187, 0, 411, 0, 35, 28, 20, 243, 252, 396, 0, 104, 91, 94,
+  0, 161, 0, 0, 0, 188, 0, 0, 52, 4, 0, 0, 0, 0, 0, 357, 0, 322, 0, 0, 239, 0, 0, 0, 0, 0, 0,
+  71, 138, 157, 0, 0, 0, 136, 342, 0, 194, 0, 0, 0, 0, 0, 0, 44, 0, 0, 0, 0, 278, 0, 0, 0, 318,
+  206, 0, 0, 0, 131, 377, 0, 0, 0, 276, 369, 195, 56, 335, 339, 99, 0, 0, 0, 352, 0, 191, 0, 0,
+  0, 0, 0, 0, 231, 144, 0, 0, 18, 0, 0, 0, 0, 63, 0, 0, 0, 302, 0, 0, 127, 227, 121, 0, 0, 0, 0,
+  0, 0, 0, 409, 0, 0, 108, 434, 0, 238, 177, 37, 142, 234, 229, 422, 0, 0, 175, 0, 0, 0, 0, 0,
+  41, 308, 298, 391, 0, 0, 0, 353, 0, 0, 0, 388, 180, 0, 214, 70, 146, 314, 129, 0, 137, 0, 62,
+  0, 0, 0, 0, 0, 0, 0, 0, 59, 0, 0, 0, 0, 0, 0, 0, 88, 217, 0, 0, 0, 0, 24, 126, 32
+]

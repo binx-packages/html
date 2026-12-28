@@ -1,0 +1,857 @@
+/*
+  selecting/parse.bx: reads a CSS selector and makes its program. An inner part
+  of the html package: use `import html`. program.bx explains the numbers.
+
+  What it reads is Selectors Level 4 as far as a page at rest has an answer to
+  it, and a few that jQuery and goquery added: `:contains("text")`,
+  `:has-child(...)`, `[a!=b]`, `:input`.
+*/
+
+import reading.references.{utf8}
+import reading.scanning.{is_digit, is_letter, is_space, lower}
+import selecting.program.{
+  AFTER,
+  ALONE,
+  ANY,
+  ANY_CASE,
+  BESIDE,
+  BESIDES,
+  CHECKED,
+  CHILD,
+  CLASS,
+  DASH,
+  DIFFERS,
+  DISABLED,
+  EMPTY,
+  ENABLED,
+  ENDS,
+  EQUALS,
+  HAS,
+  HAS_ATTR,
+  HEADER,
+  HOLDS,
+  HOLDS_TEXT,
+  ID,
+  INDEX,
+  INNER,
+  INPUT,
+  INSIDE,
+  IN_LANG,
+  LANG,
+  LAST_INDEX,
+  LINK,
+  NAME,
+  NEEDS,
+  NEVER,
+  NO,
+  NTH,
+  NTH_LAST,
+  NTH_LAST_TYPE,
+  NTH_TYPE,
+  OWN_TEXT,
+  PARENTS,
+  PART,
+  PLAIN,
+  ROOT,
+  SCOPE,
+  STAGES,
+  STAGE_AT,
+  STARTS,
+  TYPES,
+  UNDER,
+  WHOLE,
+  WORD,
+}
+import tree.arena.{ref}
+import tree.page.{known_number}
+
+// How many parts a selector between commas has at most, and how deep
+// `:is(:not(...))` goes. A program has room for two such (a bit for each part).
+let MOST_PARTS = 30
+let MOST_NESTED = 16
+
+// The stage of a part that isn't looked for in a pass.
+let NO_STAGE = 4095
+
+/*
+  How strong a selector is where styles compete, as CSS counts it: its ids;
+  its classes, attributes and states; its element names.
+*/
+type Weight {
+  ids: Int
+  classes: Int
+  names: Int
+}
+
+type Compiled {
+  // An element has to fit one of them.
+  programs: List[List[Int]]
+  words: Bytes
+
+  // The names in the tests that a page numbers for itself, and where each goes:
+  // program << 32 | place << 1, and 1 for the upper half of the number there.
+  names: List[String]
+  spots: List[Int]
+
+  // For each selector between commas.
+  weights: List[Weight]
+}
+
+// A name in a part's tests: which number it is for, and which half of it.
+private type Named {
+  place: Int
+  half: Int
+  name: String
+}
+
+private type Part {
+  tests: List[Int] = []
+  names: List[Named] = []
+  weight: Weight = Weight(0, 0, 0)
+
+  stage: Int = 0
+  kind: Int = 0
+  link: Int = 0
+  other: Int = 0
+}
+
+private type Parser {
+  css: String
+  s: Bytes
+  i: Int = 0
+  nested: Int = 0
+
+  out: Compiled = Compiled([], "".to_bytes(), [], [], [])
+
+  // The program being made.
+  parts: List[Part] = []
+  needs: Int = 0
+
+  // How many of them the selectors before the last `,` have.
+  had: Int = 0
+
+  // The part being read.
+  now: Part = Part()
+
+  words: List[Byte] = []
+
+  problem: String = ""
+
+  // What the last step found, for the one that asked: a `var fn` gives nothing
+  // back.
+  got: String = ""
+  number: Int = 0
+  yes: Bool = false
+  weight: Weight = Weight(0, 0, 0)
+
+  // ================================================================ letters
+
+  private fn at(self, ahead: Int) -> Int {
+    self.i + ahead < self.s.len() ? self.s.byte(self.i + ahead) : -1
+  }
+
+  // Keeps the first thing that is wrong, and goes to the end: there every step
+  // stops.
+  private var fn wrong(self, what: String) {
+    if self.problem == "" {
+      self.problem = "the selector `{self.css}` is wrong at byte {self.i + 1}: {what}"
+    }
+    self.i = self.s.len()
+  }
+
+  // Spaces and `/* comments */`; `yes` when there were any.
+  private var fn spaces(self) {
+    let start = self.i
+    while true {
+      if self.i < self.s.len() and is_space(self.at(0)) {
+        self.i++
+      } else if self.at(0) == 47 and self.at(1) == 42 {
+        self.i += 2
+        while self.i < self.s.len() and not (self.at(0) == 42 and self.at(1) == 47) {
+          self.i++
+        }
+        self.i = self.i + 2 < self.s.len() ? self.i + 2 : self.s.len()
+      } else {
+        self.yes = self.i > start
+        return
+      }
+    }
+  }
+
+  private fn starts_name(self) -> Bool {
+    let b = self.at(0)
+    let after = b == 45 ? self.at(1) : b
+    is_letter(after) or after == 95 or after >= 128 or after == 92 or (b == 45 and after == 45)
+  }
+
+  // After a `\`, a letter as it is, or its number in hexadecimal: added to `got`.
+  private var fn escaped(self) {
+    self.i++
+    if self.i >= self.s.len() or self.at(0) == 10 {
+      self.wrong("a letter was expected after `\\`")
+      return
+    }
+    var number = 0
+    var digits = 0
+    while digits < 6 and hex(self.at(0)) >= 0 {
+      number = number * 16 + hex(self.at(0))
+      digits++
+      self.i++
+    }
+    if digits == 0 {
+      let start = self.i
+      self.i++
+      while self.i < self.s.len() and self.at(0) & 192 == 128 {
+        self.i++
+      }
+      self.got = self.got + self.css.slice(start, self.i)
+      return
+    }
+    if self.i < self.s.len() and is_space(self.at(0)) {
+      self.i++
+    }
+    self.got = self.got + letter(number)
+  }
+
+  // Into `got`, as the next ones.
+  private var fn name(self, what: String) {
+    if not self.starts_name() {
+      self.wrong("{what} was expected")
+    }
+    self.name_rest()
+  }
+
+  // Letters, digits, `-`, `_` and what `\` wrote: all that a name can have.
+  private var fn name_rest(self) {
+    self.got = ""
+    while true {
+      let start = self.i
+      while is_letter(self.at(0)) or is_digit(self.at(0)) or self.at(0) == 45 or self.at(0) == 95 or self.at(0) >= 128 {
+        self.i++
+      }
+      self.got = self.got + self.css.slice(start, self.i)
+      if self.at(0) != 92 {
+        return
+      }
+      self.escaped()
+    }
+  }
+
+  private var fn quoted(self) {
+    let quote = self.at(0)
+    self.i++
+    self.got = ""
+    while true {
+      let start = self.i
+      while self.i < self.s.len() and self.at(0) != quote and self.at(0) != 92 and self.at(0) != 10 {
+        self.i++
+      }
+      self.got = self.got + self.css.slice(start, self.i)
+      if self.at(0) == quote {
+        self.i++
+        return
+      }
+      if self.at(0) != 92 {
+        self.wrong("the text isn't closed")
+        return
+      }
+      if self.at(1) == 10 {
+        self.i += 2
+      } else {
+        self.escaped()
+      }
+    }
+  }
+
+  // A name or a text in quotes.
+  private var fn value(self) {
+    if self.at(0) == 34 or self.at(0) == 39 {
+      self.quoted()
+    } else {
+      self.name("a name or a text in quotes")
+    }
+  }
+
+  // Keeps `got` among the words; `number` says where.
+  private var fn word(self) {
+    let start = self.words.len()
+    self.words.append(self.got.to_bytes())
+    self.number = ref(start, self.words.len(), 0)
+  }
+
+  // ================================================================ tests
+
+  private var fn test(self, op: Int, a: Int, b: Int) {
+    self.now.tests.push(op)
+    self.now.tests.push(a)
+    self.now.tests.push(b)
+  }
+
+  // The name in the last test has its number only once there's a page: number
+  // `back` from the end of the tests, its lower half or its upper one.
+  private var fn named(self, back: Int, half: Int, name: String) {
+    self.now.names.push(Named(self.now.tests.len() - back, half, name))
+  }
+
+  // One more part: its number in `number`.
+  private var fn part(self, part: Part) {
+    if self.parts.len() == self.had + MOST_PARTS {
+      self.wrong("it has more than {MOST_PARTS} parts")
+      self.number = 0
+      return
+    }
+    self.parts.push(part)
+    self.number = self.parts.len() - 1
+  }
+
+  // The stage from which what the parts in `bits` say is known.
+  private fn stage_of(self, bits: Int) -> Int {
+    var stage = 0
+    for p in 0..self.parts.len() {
+      let part = self.parts[p]
+      if bits >> p & 1 == 1 and part.stage != NO_STAGE {
+        let from = part.kind == HAS ? part.stage + 1 : part.stage
+        stage = from > stage ? from : stage
+      }
+    }
+    stage
+  }
+
+  // The part fits when it has one of these bits (ANY), or none (NO).
+  private var fn asks_for(self, op: Int, bits: Int) {
+    let stage = self.stage_of(bits)
+    self.now.stage = stage > self.now.stage ? stage : self.now.stage
+    self.test(op, bits, 0)
+  }
+
+  // `[name]`, `[name=value]` and the others; after the `[`.
+  private var fn attribute(self) {
+    self.spaces()
+    self.name("an attribute's name")
+    let name = self.got
+    self.spaces()
+    self.now.weight.classes += 1
+    var op = HAS_ATTR
+    let sign = self.at(0)
+    if sign == 61 {
+      op = EQUALS
+    } else if self.at(1) == 61 {
+      op = match sign {
+        126 -> WORD
+        124 -> DASH
+        94 -> STARTS
+        36 -> ENDS
+        42 -> HOLDS
+        33 -> DIFFERS
+        _ -> HAS_ATTR
+      }
+    }
+    if op == HAS_ATTR {
+      self.close(93, "`]`, `=`, `~=`, `|=`, `^=`, `$=`, `*=` or `!=`")
+      self.test(HAS_ATTR, 0, 0)
+    } else {
+      self.i += op == EQUALS ? 1 : 2
+      self.spaces()
+      self.value()
+      self.word()
+      self.flag()
+      self.test(op | (self.yes ? ANY_CASE : 0), 0, self.number)
+      self.close(93, "`]`")
+    }
+    self.named(2, 0, name.lower())
+    self.named(2, 1, name)
+  }
+
+  // ` i` after a value: capitals or not (`yes`). ` s`: exactly, as without it.
+  private var fn flag(self) {
+    self.spaces()
+    let b = self.at(0) < 0 ? 0 : lower(self.at(0))
+    if b == 105 or b == 115 {
+      self.i++
+      self.spaces()
+    }
+    self.yes = b == 105
+  }
+
+  private var fn close(self, sign: Int, what: String) {
+    self.spaces()
+    if self.at(0) != sign {
+      self.wrong("{what} was expected")
+    }
+    self.i++
+  }
+
+  // `2n+1`, `-n+3`, `odd`, `even`, `4`.
+  private var fn steps(self, op: Int, needs: Int) {
+    self.needs = self.needs | needs
+    self.spaces()
+    var a = 0
+    var b = 0
+    let start = self.i
+    while is_letter(self.at(0)) {
+      self.i++
+    }
+    let text = self.css.slice(start, self.i).lower()
+    if text == "odd" or text == "even" {
+      a = 2
+      b = text == "odd" ? 1 : 0
+    } else {
+      self.i = start
+      self.sign()
+      let sign = self.number == 0 ? 1 : self.number
+      self.digits()
+      if self.at(0) == 110 or self.at(0) == 78 {
+        self.i++
+        a = sign * (self.number < 0 ? 1 : self.number)
+        self.spaces()
+        self.sign()
+        let next = self.number
+        if next != 0 {
+          self.spaces()
+          self.digits()
+          b = next * self.number
+        }
+      } else {
+        b = sign * self.number
+      }
+      if self.number < 0 {
+        self.wrong("a number, `2n+1`, `odd` or `even` was expected")
+      }
+    }
+    self.close(41, "`)`")
+    self.test(op, a, b)
+  }
+
+  // 1 or -1 for a sign, 0 for none.
+  private var fn sign(self) {
+    let b = self.at(0)
+    self.number = b == 45 ? -1 : (b == 43 ? 1 : 0)
+    self.i += b == 45 or b == 43 ? 1 : 0
+  }
+
+  // -1 for none.
+  private var fn digits(self) {
+    self.number = is_digit(self.at(0)) ? 0 : -1
+    while is_digit(self.at(0)) {
+      if self.number < 1_000_000_000 {
+        self.number = self.number * 10 + self.at(0) - 48
+      }
+      self.i++
+    }
+  }
+
+  // ================================================================ `:name` and `:name(...)`
+
+  private var fn state(self) {
+    self.i++
+    if self.at(0) == 58 {
+      self.wrong("`::` names what a browser draws, which isn't in the page")
+      return
+    }
+    self.name("a name")
+    let name = self.got.lower()
+    self.now.weight.classes += 1
+    if self.at(0) == 40 {
+      self.i++
+      self.asks(name)
+      return
+    }
+    match name {
+      "first-child" -> self.place(NTH, INDEX)
+      "last-child" -> self.place(NTH_LAST, INDEX | LAST_INDEX)
+      "only-child" -> {
+        self.place(NTH, INDEX)
+        self.place(NTH_LAST, LAST_INDEX)
+      }
+      "first-of-type" -> self.place(NTH_TYPE, TYPES | WHOLE)
+      "last-of-type" -> self.place(NTH_LAST_TYPE, TYPES | WHOLE)
+      "only-of-type" -> {
+        self.place(NTH_TYPE, TYPES | WHOLE)
+        self.place(NTH_LAST_TYPE, TYPES | WHOLE)
+      }
+      "root" -> self.test(ROOT, 0, 0)
+      "scope" -> self.test(SCOPE, 0, 0)
+      "empty" -> self.test(EMPTY, 0, 0)
+      "checked" -> self.test(CHECKED, 0, 0)
+      "disabled" -> self.form(DISABLED)
+      "enabled" -> self.form(ENABLED)
+      "link", "any-link" -> self.test(LINK, 0, 0)
+      "input" -> self.test(INPUT, 0, 0)
+      "visited", "hover", "active", "focus", "focus-within", "focus-visible", "target" -> self.test(NEVER, 0, 0)
+      _ -> self.wrong("`:{name}` isn't one that html knows")
+    }
+  }
+
+  private var fn place(self, op: Int, needs: Int) {
+    self.needs = self.needs | needs
+    self.test(op, 0, 1)
+  }
+
+  private var fn form(self, op: Int) {
+    self.needs = self.needs | INSIDE
+    self.test(op, 0, 0)
+  }
+
+  private var fn asks(self, name: String) {
+    match name {
+      "nth-child" -> self.steps(NTH, INDEX)
+      "nth-last-child" -> self.steps(NTH_LAST, INDEX | LAST_INDEX)
+      "nth-of-type" -> self.steps(NTH_TYPE, TYPES | WHOLE)
+      "nth-last-of-type" -> self.steps(NTH_LAST_TYPE, TYPES | WHOLE)
+      "is", "where", "not" -> self.group(name)
+      "has" -> self.has(UNDER)
+      "has-child", "haschild" -> self.has(CHILD)
+      "contains", "contains-own", "containsown" -> self.text(name == "contains")
+      "lang" -> self.lang()
+      _ -> self.wrong("`:{name}(...)` isn't one that html knows")
+    }
+  }
+
+  private var fn text(self, whole: Bool) {
+    self.spaces()
+    self.value()
+    self.word()
+    self.flag()
+    self.close(41, "`)`")
+    let word = self.number | (self.yes ? 1 : 0)
+    if whole {
+      self.needs = self.needs | WHOLE
+      self.part(Part(kind: HOLDS_TEXT, stage: NO_STAGE, other: word))
+      self.asks_for(ANY, 1 << self.number)
+    } else {
+      self.test(OWN_TEXT, word, 0)
+    }
+  }
+
+  private var fn lang(self) {
+    self.needs = self.needs | LANG
+    var bits = 0
+    while true {
+      self.spaces()
+      self.value()
+      self.word()
+      self.part(Part(tests: [IN_LANG, self.number, 0]))
+      bits = bits | 1 << self.number
+      self.spaces()
+      if self.at(0) != 44 {
+        break
+      }
+      self.i++
+    }
+    self.close(41, "`,` or `)`")
+    self.asks_for(ANY, bits)
+  }
+
+  // `:is(a, b)`, `:where(...)` and `:not(...)`.
+  private var fn group(self, name: String) {
+    let outer = self.now
+    self.deeper()
+    var bits = 0
+    var weight = Weight(0, 0, 0)
+    while true {
+      self.chain(PLAIN)
+      bits = bits | 1 << self.number
+      weight = heavier(weight, self.weight)
+      if self.at(0) != 44 {
+        break
+      }
+      self.i++
+    }
+    self.close(41, "`,` or `)`")
+    self.nested--
+    self.now = outer
+    self.now.weight.classes -= 1
+    if name != "where" {
+      self.now.weight = added(self.now.weight, weight)
+    }
+    self.asks_for(name == "not" ? NO : ANY, bits)
+  }
+
+  // `:has(> a, b)`: its parts are looked for from the last to the first.
+  private var fn has(self, link: Int) {
+    let outer = self.now
+    self.deeper()
+    self.needs = self.needs | WHOLE
+    var bits = 0
+    var weight = Weight(0, 0, 0)
+    while true {
+      self.spaces()
+      self.combinator()
+      let first = link == CHILD ? CHILD : (self.number == ALONE ? UNDER : self.number)
+      if first >= BESIDES {
+        self.needs = self.needs | BESIDE
+      }
+      self.chain(INNER)
+      weight = heavier(weight, self.weight)
+      self.part(Part(kind: HAS, link: first, other: self.number, stage: self.parts[self.number].stage))
+      bits = bits | 1 << self.number
+      if self.at(0) != 44 {
+        break
+      }
+      self.i++
+    }
+    self.close(41, "`,` or `)`")
+    self.nested--
+    self.now = outer
+    self.now.weight.classes -= 1
+    self.now.weight = added(self.now.weight, weight)
+    self.asks_for(ANY, bits)
+  }
+
+  private var fn deeper(self) {
+    self.nested++
+    if self.nested > MOST_NESTED {
+      self.wrong("`(` in `(`, more than {MOST_NESTED} deep")
+    }
+  }
+
+  // ================================================================ parts
+
+  // `div.big#main[title]:first-child`, into `now`.
+  private var fn compound(self) {
+    self.now = Part()
+    if self.at(0) == 42 {
+      self.i++
+    } else if self.starts_name() {
+      self.name("a name")
+      self.now.weight.names += 1
+      self.test(NAME, 0, 0)
+      self.named(2, 0, self.got.lower())
+      self.named(1, 0, self.got)
+    } else if self.at(0) != 46 and self.at(0) != 35 and self.at(0) != 91 and self.at(0) != 58 {
+      self.wrong("an element's name, `*`, `.`, `#`, `[` or `:` was expected")
+    }
+    if self.at(0) == 124 {
+      self.wrong("a name with `|`, for a namespace, isn't one that html knows")
+    }
+    while true {
+      let sign = self.at(0)
+      if sign == 46 {
+        self.i++
+        self.name("a class")
+        self.word()
+        self.now.weight.classes += 1
+        self.test(CLASS, self.number, 0)
+      } else if sign == 35 {
+        self.i++
+        let start = self.i
+        self.name_rest()
+        if self.i == start {
+          self.wrong("an id was expected")
+        }
+        self.word()
+        self.now.weight.ids += 1
+        self.test(ID, self.number, 0)
+      } else if sign == 91 {
+        self.i++
+        self.attribute()
+      } else if sign == 58 {
+        self.state()
+      } else {
+        return
+      }
+    }
+  }
+
+  // What's between two parts, in `number`.
+  private var fn combinator(self) {
+    self.spaces()
+    let link = match self.at(0) {
+      62 -> CHILD
+      43 -> BESIDES
+      126 -> AFTER
+      _ -> ALONE
+    }
+    if link != ALONE {
+      self.i++
+      self.spaces()
+      self.number = link
+      return
+    }
+    let ends = self.at(0) < 0 or self.at(0) == 44 or self.at(0) == 41
+    self.number = self.yes and not ends ? UNDER : ALONE
+  }
+
+  /*
+    `a > b c`, up to a `,`, a `)` or the end. `number` is then the part
+    that stands for all of it: the last one, or for `:has` the first.
+  */
+  private var fn chain(self, kind: Int) {
+    self.spaces()
+    var weight = Weight(0, 0, 0)
+    var parts: List[Part] = []
+    var links: List[Int] = []
+    while true {
+      self.compound()
+      weight = added(weight, self.now.weight)
+      parts.push(self.now)
+      self.combinator()
+      let link = self.number
+      links.push(link)
+      if link == ALONE {
+        break
+      }
+      self.needs = self.needs | (link >= BESIDES ? BESIDE : (kind == PLAIN ? PARENTS : 0))
+    }
+    var last = 0
+    for k in 0..parts.len() {
+      // Forward each looks at the one before it; in `:has`, at the one after.
+      let j = kind == PLAIN ? k : parts.len() - 1 - k
+      var part = parts[j]
+      part.kind = kind
+      part.link = kind == PLAIN ? (k == 0 ? ALONE : links[k - 1]) : links[j]
+      part.other = last
+      if kind == INNER {
+        // Backward stages are the odd ones.
+        part.stage = part.stage | 1
+      }
+      if k > 0 and self.parts[last].stage > part.stage {
+        part.stage = self.parts[last].stage
+      }
+      self.part(part)
+      last = self.number
+    }
+    self.weight = weight
+  }
+
+  // ================================================================ a program
+
+  private fn program(self, answers: Int) -> List[Int] {
+    var out = [self.parts.len(), answers, self.needs, 0]
+    var place = HEADER + PART * self.parts.len()
+    var stages = 1
+    for part in self.parts {
+      out.push(part.stage << STAGE_AT | part.kind << 4 | part.link)
+      out.push(part.other)
+      out.push(place)
+      out.push(place + part.tests.len())
+      place += part.tests.len()
+      if part.stage != NO_STAGE and part.stage >= stages {
+        stages = part.stage + 1
+      }
+    }
+    for part in self.parts {
+      for number in part.tests {
+        out.push(number)
+      }
+    }
+    out[STAGES] = stages
+    if stages > 1 {
+      out[NEEDS] = out[NEEDS] | WHOLE
+    }
+    out
+  }
+
+  // ================================================================ all of it
+
+  // Closes the program: another one starts with no parts.
+  private var fn finish(self, answers: Int) {
+    let program = self.out.programs.len()
+    var place = HEADER + PART * self.parts.len()
+    for part in self.parts {
+      for named in part.names {
+        self.out.names.push(named.name)
+        self.out.spots.push(program << 32 | (place + named.place) << 1 | named.half)
+      }
+      place += part.tests.len()
+    }
+    self.out.programs.push(self.program(answers))
+    self.parts = []
+    self.needs = 0
+  }
+
+  var fn read(self) {
+    var answers = 0
+    while true {
+      // One that doesn't fit beside those before it goes in another program.
+      if self.parts.len() > MOST_PARTS {
+        self.finish(answers)
+        answers = 0
+      }
+      self.had = self.parts.len()
+      self.chain(PLAIN)
+      answers = answers | 1 << self.number
+      self.out.weights.push(self.weight)
+      if self.at(0) != 44 {
+        break
+      }
+      self.i++
+    }
+    if self.i < self.s.len() {
+      self.wrong("a combinator, a `,` or the end was expected")
+    }
+    self.finish(answers)
+    self.out.words = self.words.to_bytes()
+  }
+}
+
+private fn added(a: Weight, b: Weight) -> Weight {
+  Weight(a.ids + b.ids, a.classes + b.classes, a.names + b.names)
+}
+
+private fn heavier(a: Weight, b: Weight) -> Weight {
+  if a.ids != b.ids {
+    return a.ids > b.ids ? a : b
+  }
+  if a.classes != b.classes {
+    return a.classes > b.classes ? a : b
+  }
+  a.names > b.names ? a : b
+}
+
+private fn hex(b: Int) -> Int {
+  if is_digit(b) {
+    b - 48
+  } else if b >= 65 and b <= 70 {
+    b - 55
+  } else if b >= 97 and b <= 102 {
+    b - 87
+  } else {
+    -1
+  }
+}
+
+// The letter with this number, or U+FFFD.
+private fn letter(number: Int) -> String {
+  let fine = number > 0 and number <= 1114111 and (number < 55296 or number > 57343)
+  var out: List[Byte] = []
+  var bytes = utf8(fine ? number : 65533)
+  while bytes != 0 {
+    out.push(bytes & 255)
+    bytes = bytes >> 8
+  }
+  out.to_bytes().to_string() ?? ""
+}
+
+fn compile(css: String) -> Compiled! {
+  var parser = Parser(css: css, s: css.to_bytes())
+  parser.read()
+  if parser.problem != "" {
+    return Invalid(parser.problem)
+  }
+  numbered(parser.out)
+}
+
+// The names that every page has the same number for are done here, once.
+private fn numbered(all: Compiled) -> Compiled {
+  var out = Compiled(all.programs, all.words, [], [], all.weights)
+  for k in 0..all.names.len() {
+    let number = known_number(all.names[k].to_bytes())
+    if number > 0 {
+      out.programs = placed(out.programs, all.spots[k], number)
+    } else {
+      out.names.push(all.names[k])
+      out.spots.push(all.spots[k])
+    }
+  }
+  out
+}
+
+fn placed(programs: List[List[Int]], spot: Int, number: Int) -> List[List[Int]] {
+  var out = programs
+  let program = spot >> 32
+  let place = (spot & 4294967295) >> 1
+  let old = out[program][place]
+  out[program][place] = spot & 1 == 0 ? old | number & 4294967295 : old | number << 32
+  out
+}

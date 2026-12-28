@@ -1,0 +1,109 @@
+/*
+  reading/rules_foreign.bx: tags inside <svg> and <math>, and how a reader
+  that starts in the middle of a page finds its mode. An inner part of the
+  html package: use `import html`. Plans are explained in plans.bx.
+*/
+
+import reading.plans.{AFTER_HEAD, AGAIN, BEFORE_HEAD, IN_BODY, IN_CAPTION, IN_CELL, IN_COLGROUP, IN_FRAMESET, IN_HEAD, IN_ROW, IN_TABLE, IN_TBODY, IS_COLORED, IS_OVER, IS_START, IS_TEXT, PUT_HERE, WRONG, down_to}
+import names.known
+import reading.stack.{html_name, is_math_text, is_tbody, called, node, to_html}
+import tree.arena
+
+// Do the rules for HTML hold for this token, though it stands in SVG or
+// MathML? `top` is the entry of the element that it stands in.
+@noinline
+fn is_for_html(n: List[Int], top: Int, kind: Int, tag: Int) -> Bool {
+  if kind == IS_OVER {
+    return true
+  }
+  if kind != IS_TEXT and kind != IS_START {
+    return false
+  }
+  let name = called(top)
+  if top & 3 == arena.SVG {
+    return name == known.FOREIGNOBJECT or name == known.DESC or name == known.TITLE
+  }
+  if is_math_text(name) {
+    return kind == IS_TEXT or (tag != known.MGLYPH and tag != known.MALIGNMARK)
+  }
+  if name == known.ANNOTATION_XML {
+    return (kind == IS_START and tag == known.SVG) or n[node(top)] & arena.HOLDS_HTML != 0
+  }
+  false
+}
+
+// The plan for a tag, or -1 when the rules for HTML have it after all.
+@noinline
+fn in_foreign(n: List[Int], kind: Int, tag: Int, st: Int, stack: List[Int], depth: Int) -> Int {
+  if kind == IS_START {
+    let breaks = tag < known.KNOWN and known.FLAGS[tag] & known.IS_BREAKOUT != 0
+    if breaks or (tag == known.FONT and st & IS_COLORED != 0) {
+      return down_to(to_html(n, stack, depth)) | AGAIN | WRONG
+    }
+    return PUT_HERE
+  }
+  if tag == known.BR or tag == known.P {
+    return down_to(to_html(n, stack, depth)) | AGAIN | WRONG
+  }
+  let other = tag < known.KNOWN ? known.SVG_TAGS[tag] : tag
+  var i = depth - 1
+  while i > 0 {
+    let name = called(stack[i])
+    if name == tag or name == other {
+      return down_to(i)
+    }
+    i -= 1
+    if stack[i] & 3 == 0 {
+      return -1
+    }
+  }
+  WRONG
+}
+
+/*
+  The mode that fits what is open: after a <table> or a <template> closes, and
+  for a piece of a page, which starts inside the element `around`.
+*/
+@noinline
+fn mode_of(stack: List[Int], depth: Int, around: Int, fragment: Bool, has_head: Bool, template: Int) -> Int {
+  var i = depth - 1
+  while i >= 0 {
+    let last = i == 0
+    let name = last and fragment ? around : html_name(stack[i])
+    if (name == known.TD or name == known.TH) and not last {
+      return IN_CELL
+    }
+    if name == known.TR {
+      return IN_ROW
+    }
+    if is_tbody(name) {
+      return IN_TBODY
+    }
+    if name == known.CAPTION {
+      return IN_CAPTION
+    }
+    if name == known.COLGROUP {
+      return IN_COLGROUP
+    }
+    if name == known.TABLE {
+      return IN_TABLE
+    }
+    if name == known.TEMPLATE {
+      return template
+    }
+    if name == known.HEAD and not last {
+      return IN_HEAD
+    }
+    if name == known.BODY {
+      return IN_BODY
+    }
+    if name == known.FRAMESET {
+      return IN_FRAMESET
+    }
+    if name == known.HTML {
+      return has_head ? AFTER_HEAD : BEFORE_HEAD
+    }
+    i -= 1
+  }
+  IN_BODY
+}

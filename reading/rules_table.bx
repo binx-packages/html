@@ -1,0 +1,233 @@
+/*
+  reading/rules_table.bx: what tags do inside a <table>, where what doesn't
+  belong goes before it. An inner part of the html package: use `import html`.
+  Plans are explained in plans.bx.
+*/
+
+import reading.plans.{AGAIN, FOSTERED, HAS_FORM, IN_ANY_TEMPLATE, IN_CAPTION, IN_CELL, IN_COLGROUP, IN_ROW, IN_TABLE, IN_TBODY, IS_END, IS_HIDDEN, IS_OVER, IS_START, MAKE, MARK, PUT, PUT_ALONE, RESET, UNMARK, WRONG, arg, down_to, go}
+import names.known
+import reading.rules_body.{body_over, in_body}
+import reading.rules_head.{head_start, template_end}
+import reading.stack.{IN_TABLES, has, html_name, is_tbody, to_row, to_table, to_tbody, until, until_cell}
+
+// ================================================================ which part a tag is
+
+let NONE = 0
+let CAPTION = 1
+let COLUMNS = 2      // <colgroup>
+let COLUMN = 3
+let ROWS = 4         // <tbody>, <thead>, <tfoot>
+let ROW = 5
+let CELL = 6
+let TABLE = 7
+let WHOLE = 8        // <body>, <html>
+
+private fn part(tag: Int) -> Int {
+  if tag == known.TD or tag == known.TH {
+    CELL
+  } else if tag == known.TR {
+    ROW
+  } else if is_tbody(tag) {
+    ROWS
+  } else if tag == known.TABLE {
+    TABLE
+  } else if tag == known.CAPTION {
+    CAPTION
+  } else if tag == known.COLGROUP {
+    COLUMNS
+  } else if tag == known.COL {
+    COLUMN
+  } else {
+    tag == known.BODY or tag == known.HTML ? WHOLE : NONE
+  }
+}
+
+// Caption to cell: a start tag that ends the part it stands in.
+@inline
+private fn is_part(part: Int) -> Bool {
+  part >= CAPTION and part <= CELL
+}
+
+// ================================================================ the table itself
+
+private fn in_table(kind: Int, tag: Int, st: Int, stack: List[Int], depth: Int, open: List[Int]) -> Int {
+  if kind == IS_OVER {
+    return body_over(stack, depth, open)
+  }
+  let part = part(tag)
+  if kind == IS_START {
+    if part == ROWS {
+      return down_to(to_table(stack, depth)) | PUT | go(IN_TBODY)
+    }
+    if part == ROW or part == CELL {
+      return down_to(to_table(stack, depth)) | MAKE | arg(known.TBODY) | go(IN_TBODY) | AGAIN
+    }
+    if part == CAPTION {
+      return down_to(to_table(stack, depth)) | PUT | MARK | go(IN_CAPTION)
+    }
+    if part == COLUMNS {
+      return down_to(to_table(stack, depth)) | PUT | go(IN_COLGROUP)
+    }
+    if part == COLUMN {
+      return down_to(to_table(stack, depth)) | MAKE | arg(known.COLGROUP) | go(IN_COLGROUP) | AGAIN
+    }
+    if part == TABLE {
+      if not has(stack, depth, open, known.TABLE, IN_TABLES) {
+        return WRONG
+      }
+      return down_to(until(stack, depth, known.TABLE)) | RESET | AGAIN | WRONG
+    }
+    if tag == known.STYLE or tag == known.SCRIPT or tag == known.TEMPLATE {
+      return head_start(tag, st)
+    }
+    if tag == known.INPUT and st & IS_HIDDEN != 0 {
+      return PUT_ALONE | WRONG
+    }
+    if tag == known.FORM {
+      return st & HAS_FORM != 0 and st & IN_ANY_TEMPLATE == 0 ? WRONG : PUT_ALONE | WRONG
+    }
+  } else if part == TABLE {
+    if not has(stack, depth, open, known.TABLE, IN_TABLES) {
+      return WRONG
+    }
+    return down_to(until(stack, depth, known.TABLE)) | RESET
+  } else if part != NONE {
+    return WRONG
+  } else if tag == known.TEMPLATE {
+    return template_end(stack, depth, open)
+  }
+  in_body(kind, tag, st, stack, depth, open) | FOSTERED | WRONG
+}
+
+// ================================================================ its parts
+
+private fn in_caption(kind: Int, tag: Int, st: Int, stack: List[Int], depth: Int, open: List[Int]) -> Int {
+  let part = part(tag)
+  let ends = kind == IS_END and part == CAPTION
+  if ends or (kind == IS_END and part == TABLE) or (kind == IS_START and is_part(part)) {
+    if not has(stack, depth, open, known.CAPTION, IN_TABLES) {
+      return WRONG
+    }
+    return down_to(until(stack, depth, known.CAPTION)) | UNMARK | go(IN_TABLE) | (ends ? 0 : AGAIN)
+  }
+  if kind == IS_END and part != NONE {
+    return WRONG
+  }
+  in_body(kind, tag, st, stack, depth, open)
+}
+
+private fn in_colgroup(kind: Int, tag: Int, st: Int, stack: List[Int], depth: Int, open: List[Int]) -> Int {
+  if kind == IS_OVER {
+    return body_over(stack, depth, open)
+  }
+  if tag == known.TEMPLATE {
+    return kind == IS_START ? head_start(tag, st) : template_end(stack, depth, open)
+  }
+  if kind == IS_START and tag == known.HTML {
+    return in_body(kind, tag, st, stack, depth, open)
+  }
+  if tag == known.COL {
+    return kind == IS_START ? PUT_ALONE : WRONG
+  }
+  if html_name(stack[depth - 1]) != known.COLGROUP {
+    return WRONG
+  }
+  let ends = kind == IS_END and tag == known.COLGROUP
+  down_to(depth - 1) | go(IN_TABLE) | (ends ? 0 : AGAIN)
+}
+
+private fn has_rows(stack: List[Int], depth: Int, open: List[Int]) -> Bool {
+  (
+    has(stack, depth, open, known.TBODY, IN_TABLES)
+    or has(stack, depth, open, known.THEAD, IN_TABLES)
+    or has(stack, depth, open, known.TFOOT, IN_TABLES)
+  )
+}
+
+private fn in_rows(kind: Int, tag: Int, st: Int, stack: List[Int], depth: Int, open: List[Int]) -> Int {
+  let part = kind == IS_OVER ? NONE : part(tag)
+  if kind == IS_START {
+    if part == ROW {
+      return down_to(to_tbody(stack, depth)) | PUT | go(IN_ROW)
+    }
+    if part == CELL {
+      return down_to(to_tbody(stack, depth)) | MAKE | arg(known.TR) | go(IN_ROW) | AGAIN | WRONG
+    }
+  } else if part == ROWS {
+    if not has(stack, depth, open, tag, IN_TABLES) {
+      return WRONG
+    }
+    return down_to(to_tbody(stack, depth) - 1) | go(IN_TABLE)
+  } else if part != NONE and part != TABLE {
+    return WRONG
+  }
+  if (kind == IS_START and is_part(part)) or (kind == IS_END and part == TABLE) {
+    if not has_rows(stack, depth, open) {
+      return WRONG
+    }
+    return down_to(to_tbody(stack, depth) - 1) | go(IN_TABLE) | AGAIN
+  }
+  in_table(kind, tag, st, stack, depth, open)
+}
+
+private fn in_row(kind: Int, tag: Int, st: Int, stack: List[Int], depth: Int, open: List[Int]) -> Int {
+  let part = kind == IS_OVER ? NONE : part(tag)
+  if kind == IS_START and part == CELL {
+    return down_to(to_row(stack, depth)) | PUT | MARK | go(IN_CELL)
+  }
+  let ends = kind == IS_END and part == ROW
+  if ends or (kind == IS_START and is_part(part)) or (kind == IS_END and (part == TABLE or part == ROWS)) {
+    if part == ROWS and kind == IS_END and not has(stack, depth, open, tag, IN_TABLES) {
+      return WRONG
+    }
+    if not has(stack, depth, open, known.TR, IN_TABLES) {
+      return WRONG
+    }
+    return down_to(to_row(stack, depth) - 1) | go(IN_TBODY) | (ends ? 0 : AGAIN)
+  }
+  if kind == IS_END and part != NONE {
+    return WRONG
+  }
+  in_table(kind, tag, st, stack, depth, open)
+}
+
+private fn in_cell(kind: Int, tag: Int, st: Int, stack: List[Int], depth: Int, open: List[Int]) -> Int {
+  let part = kind == IS_OVER ? NONE : part(tag)
+  if kind == IS_END {
+    if part == CELL {
+      if not has(stack, depth, open, tag, IN_TABLES) {
+        return WRONG
+      }
+      return down_to(until(stack, depth, tag)) | UNMARK | go(IN_ROW)
+    }
+    if part == TABLE or part == ROWS or part == ROW {
+      if not has(stack, depth, open, tag, IN_TABLES) {
+        return WRONG
+      }
+      return down_to(until_cell(stack, depth)) | UNMARK | go(IN_ROW) | AGAIN
+    }
+    if part != NONE {
+      return WRONG
+    }
+  } else if kind == IS_START and is_part(part) {
+    return down_to(until_cell(stack, depth)) | UNMARK | go(IN_ROW) | AGAIN
+  }
+  in_body(kind, tag, st, stack, depth, open)
+}
+
+@noinline
+fn within(mode: Int, kind: Int, tag: Int, st: Int, stack: List[Int], depth: Int, open: List[Int]) -> Int {
+  if mode == IN_CELL {
+    in_cell(kind, tag, st, stack, depth, open)
+  } else if mode == IN_ROW {
+    in_row(kind, tag, st, stack, depth, open)
+  } else if mode == IN_TBODY {
+    in_rows(kind, tag, st, stack, depth, open)
+  } else if mode == IN_TABLE {
+    in_table(kind, tag, st, stack, depth, open)
+  } else if mode == IN_CAPTION {
+    in_caption(kind, tag, st, stack, depth, open)
+  } else {
+    in_colgroup(kind, tag, st, stack, depth, open)
+  }
+}

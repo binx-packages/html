@@ -1,0 +1,154 @@
+/*
+  tests/goquery_test.bx: random pages, selectors, walks and changes, with the
+  answers of Go's goquery and cascadia. tools/go makes the files.
+*/
+
+import document.document.{Document, parse}
+import document.node.{Node}
+import document.selection.{Selection}
+import fs
+
+// How many lines of a file have the right answer, each with the page it's about.
+fn cases(file: String, with: fn(Document, List[String]) -> String) -> Int! {
+  var page = parse("")
+  var wrong: List[String] = []
+  var done = 0
+  for line in fs.read("tests/data/{file}").split("\n") {
+    if line.starts_with("<") {
+      page = parse(line)
+    } else if line != "" {
+      let parts = line.split("\t")
+      let got = with(page, parts)
+      done++
+      if got != parts[parts.len() - 1] {
+        wrong.push("{line}\n  got {got}\n  in  {page.html()}")
+      }
+    }
+  }
+  if wrong.len() > 0 {
+    print("{wrong.len()} of {done} in {file} are wrong; the first:\n{wrong[0]}")
+  }
+  done - wrong.len()
+}
+
+// The files are ours.
+@trusted(code)
+fn css(text: String) -> String {
+  text
+}
+
+@trusted(html)
+fn ours(text: String) -> String {
+  text
+}
+
+fn numbers(page: Document, found: Selection) -> String {
+  let all = page.pick("*").ids()
+  var number = List.filled(page.page.nodes.len(), -1)
+  for i in 0..all.len() {
+    number[all[i]] = i
+  }
+  var out: List[String] = []
+  for id in found.ids() {
+    if number[id] >= 0 {
+      out.push("{number[id]}")
+    }
+  }
+  out.join(" ")
+}
+
+// Searching finds what cascadia finds.
+fn test_searching() -> ! {
+  let done = cases("search.txt", fn(page, parts) => numbers(page, page.pick(css(parts[0]))))
+  assert_eq(done, 8000)
+}
+
+// :is(), :where(), and :has() with several steps: Rust's scraper answered those.
+fn test_level_4() -> ! {
+  let done = cases("level4.txt", fn(page, parts) => numbers(page, page.pick(css(parts[0]))))
+  assert_eq(done, 2615)
+}
+
+// One element at a time, a selector says the same.
+fn test_matching() -> ! {
+  let done = cases("search.txt", fn(page, parts) {
+    let some = page.pick("*").filter_with(fn(node) => node.matches(css(parts[0])))
+    numbers(page, some)
+  })
+  assert_eq(done, 8000)
+}
+
+fn of_one(found: Node?, page: Document) -> Selection {
+  match found {
+    some(node) -> page.pick("*").filter_with(fn(other) => other.id == node.id)
+    none -> page.pick("nothing")
+  }
+}
+
+@code(other)
+fn walked(page: Document, step: String, some: Selection, other: String) -> Selection {
+  match step {
+    "children" -> some.children()
+    "parent" -> some.parent()
+    "parents" -> some.parents()
+    "next" -> some.next()
+    "next_all" -> some.next_all()
+    "prev" -> some.prev()
+    "prev_all" -> some.prev_all()
+    "siblings" -> some.siblings()
+    "closest" -> some.closest(other)
+    "parents_until" -> some.parents_until(other)
+    "next_until" -> some.next_until(other)
+    "prev_until" -> some.prev_until(other)
+    "filter" -> some.filter(other)
+    "without" -> some.without(other)
+    "having" -> some.having(other)
+    "find" -> some.find(other)
+    "and" -> some.and(page.pick(other))
+    "and_in" -> some.and_in(page.pick(other))
+    "first" -> of_one(some.first(), page)
+    "last" -> of_one(some.last(), page)
+    _ -> panic("what is {step}?")
+  }
+}
+
+// Walking goes where goquery goes.
+fn test_walking() -> ! {
+  let done = cases("walk.txt", fn(page, parts) => numbers(page, walked(page, parts[0], page.pick(css(parts[1])), css(parts[2]))))
+  assert_eq(done, 3000)
+}
+
+fn changed(start: Document, parts: List[String]) -> String {
+  var page = start
+  for i in 0..parts.len() / 3 {
+    let some = page.pick("body").find(css(parts[3 * i + 1]))
+    let value = parts[3 * i + 2]
+    match parts[3 * i] {
+      "add_class" -> page.add_class(some, value)
+      "remove_class" -> page.remove_class(some, value)
+      "toggle_class" -> page.toggle_class(some, value)
+      "set_attr" -> page.set_attr(some, value, "\"<v>\"")
+      "remove_attr" -> page.remove_attr(some, value)
+      "set_text" -> page.set_text(some, value)
+      "set_html" -> page.set_html(some, ours(value))
+      "append" -> page.append(some, ours(value))
+      "prepend" -> page.prepend(some, ours(value))
+      "before" -> page.before(some, ours(value))
+      "after" -> page.after(some, ours(value))
+      "replace" -> page.replace(some, ours(value))
+      "wrap" -> page.wrap(some, ours(value))
+      "wrap_all" -> page.wrap_all(some, ours(value))
+      "wrap_inner" -> page.wrap_inner(some, ours(value))
+      "empty" -> page.empty(some)
+      "remove" -> page.remove(some)
+      _ -> panic("what is {parts[3 * i]}?")
+    }
+  }
+  page.html()
+}
+
+// Changing makes what goquery makes.
+fn test_changing() -> ! {
+  let done = cases("change.txt", fn(page, parts) => changed(page, parts))
+  assert_eq(done, 1000)
+}

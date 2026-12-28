@@ -1,0 +1,554 @@
+/*
+  reading/scanning.bx: where things end in the source of a page. An inner part
+  of the html package: use `import html`.
+
+  Nothing here makes or changes anything: each function takes a place in the
+  source and gives another. Where a text is long, eight bytes are looked at
+  in one step: `x - ONES` borrows into the highest bit of each byte that
+  was 0, so `x ^ (the byte we look for, eight times)` finds that byte.
+
+  Contents:
+    - small ones
+    - text
+    - names
+    - attribute values
+    - what holds only text: <title>, <style>, <script>
+    - comments, processing instructions
+    - doctypes
+*/
+
+import names.known
+
+let ONES = 72340172838076673
+let HIGHS = -9187201950435737472
+
+// ================================================================ small ones
+
+@inline
+fn is_space(b: Int) -> Bool {
+  b == 32 or b == 10 or b == 9 or b == 12 or b == 13
+}
+
+@inline
+fn is_letter(b: Int) -> Bool {
+  (b | 32) >= 97 and (b | 32) <= 122
+}
+
+@inline
+fn is_digit(b: Int) -> Bool {
+  b >= 48 and b <= 57
+}
+
+@inline
+fn lower(b: Int) -> Int {
+  b >= 65 and b <= 90 ? b + 32 : b
+}
+
+// The byte at `i`, or -1 at the end.
+@inline
+fn at(s: Bytes, i: Int) -> Int {
+  i < s.len() ? s.byte(i) : -1
+}
+
+fn skip_spaces(s: Bytes, from: Int) -> Int {
+  var i = from
+  while i < s.len() and is_space(s.byte(i)) {
+    i++
+  }
+  i
+}
+
+// ================================================================ text
+
+// What the text up to `end` has inside: `&`, a NUL, a `</>`.
+let HAS_REF = 1
+let HAS_NUL = 2
+let HAS_NOTHING = 4
+let MARKS_AT = 3
+
+/*
+  Where the text ends that starts at `from`: at the next tag, comment or
+  instruction. The answer is that place << MARKS_AT, with what's inside.
+*/
+fn text_end(s: Bytes, from: Int) -> Int {
+  let n = s.len()
+  var marks = 0
+  var i = from
+  while true {
+    while i + 8 <= n {
+      let x = s.int64_le(i)
+      let lt = x ^ 4340410370284600380
+      let amp = x ^ 2748926567846913574
+      if (((lt -% ONES) & (lt ^ -1)) | ((amp -% ONES) & (amp ^ -1)) | ((x -% ONES) & (x ^ -1))) & HIGHS != 0 {
+        break
+      }
+      i += 8
+    }
+    while i < n and s.byte(i) != 60 and s.byte(i) != 38 and s.byte(i) != 0 {
+      i++
+    }
+    if i >= n {
+      return n << MARKS_AT | marks
+    }
+    let b = s.byte(i)
+    if b == 38 {
+      marks = marks | HAS_REF
+    } else if b == 0 {
+      marks = marks | HAS_NUL
+    } else {
+      let next = at(s, i + 1)
+      if next == 47 {
+        let third = at(s, i + 2)
+        if third == 62 {
+          marks = marks | HAS_NOTHING
+          i += 2
+        } else if third != -1 {
+          return i << MARKS_AT | marks
+        }
+      } else if is_letter(next) or next == 33 or next == 63 {
+        return i << MARKS_AT | marks
+      }
+    }
+    i++
+  }
+}
+
+// The next `<` from `from` on, or the end; with HAS_NUL and HAS_REF.
+@inline
+private fn next_open(s: Bytes, from: Int) -> Int {
+  let n = s.len()
+  var i = from
+  while i + 8 <= n {
+    let lt = s.int64_le(i) ^ 4340410370284600380
+    if ((lt -% ONES) & (lt ^ -1)) & HIGHS != 0 {
+      break
+    }
+    i += 8
+  }
+  while i < n and s.byte(i) != 60 {
+    i++
+  }
+  i
+}
+
+// What a text has inside that must be decoded, as HAS_REF and HAS_NUL.
+fn marks_of(s: Bytes, from: Int, to: Int) -> Int {
+  var marks = 0
+  var i = from
+  while i + 8 <= to {
+    let x = s.int64_le(i)
+    let amp = x ^ 2748926567846913574
+    if (((amp -% ONES) & (amp ^ -1)) | ((x -% ONES) & (x ^ -1))) & HIGHS != 0 {
+      break
+    }
+    i += 8
+  }
+  while i < to {
+    let b = s.byte(i)
+    if b == 38 {
+      marks = marks | HAS_REF
+    } else if b == 0 {
+      marks = marks | HAS_NUL
+    }
+    i++
+  }
+  marks
+}
+
+// ================================================================ names
+
+// Set in the answer of `name_end` when the name has a NUL inside.
+let NAME_NUL = 4611686018427387904
+
+/*
+  Where a name ends, and its hash in small letters: hash << 30 | end. An
+  attribute's also ends at `=`, which can only be its first byte.
+*/
+fn name_end(s: Bytes, from: Int, attribute: Bool) -> Int {
+  var h = 2166136261
+  var nul = 0
+  var i = from
+  while i < s.len() {
+    let b = s.byte(i)
+    if b <= 62 {
+      if b == 62 or b == 47 or is_space(b) or (b == 61 and attribute and i > from) {
+        break
+      }
+      if b == 0 {
+        nul = NAME_NUL
+      }
+    }
+    h = ((h ^ lower(b)) * 16777619) & 4294967295
+    i++
+  }
+  h << 30 | i | nul
+}
+
+// The hash of a whole text, as `name_end` makes it.
+fn name_hash(s: Bytes) -> Int {
+  var h = 2166136261
+  for i in 0..s.len() {
+    h = ((h ^ lower(s.byte(i))) * 16777619) & 4294967295
+  }
+  h
+}
+
+// The number of a name that the rules of HTML know, or 0.
+fn known_name(s: Bytes, from: Int, to: Int, hash: Int) -> Int {
+  var slot = hash & 1023
+  while true {
+    let number = known.SLOTS[slot]
+    if number == 0 {
+      return 0
+    }
+    let start = known.STARTS[number]
+    if known.STARTS[number + 1] - start - 1 == to - from {
+      var i = 0
+      while i < to - from and known.NAMES.byte(start + i) == lower(s.byte(from + i)) {
+        i++
+      }
+      if i == to - from {
+        return number
+      }
+    }
+    slot = (slot + 1) & 1023
+  }
+}
+
+// A hash that nobody can guess, for the names that a page made up.
+fn own_hash(s: Bytes, from: Int, to: Int, seed: Int) -> Int {
+  var h = seed
+  for i in from..to {
+    h = (h ^ lower(s.byte(i))) *% -7046029254386353131
+    h = h ^ (h >> 29)
+  }
+  h
+}
+
+// Is a name in the source the one in `more`, where it has small letters and
+// U+FFFD for each NUL?
+fn same_name(s: Bytes, from: Int, to: Int, more: List[Byte], start: Int, end: Int) -> Bool {
+  var j = start
+  for i in from..to {
+    let b = lower(s.byte(i))
+    if b == 0 {
+      if j + 3 > end or more[j] != 239 or more[j + 1] != 191 or more[j + 2] != 189 {
+        return false
+      }
+      j += 3
+    } else {
+      if j >= end or more[j] != b {
+        return false
+      }
+      j++
+    }
+  }
+  j == end
+}
+
+// ================================================================ attribute values
+
+/*
+  Where the value ends that starts at `from`, up to its quote, or without one
+  up to a space or `>`: end << MARKS_AT, with HAS_REF and HAS_NUL.
+*/
+fn value_end(s: Bytes, from: Int, quote: Int) -> Int {
+  var marks = 0
+  var i = from
+  while i < s.len() {
+    let b = s.byte(i)
+    if b == quote {
+      break
+    }
+    if b == 38 {
+      marks = marks | HAS_REF
+    } else if b == 0 {
+      marks = marks | HAS_NUL
+    } else if quote == 62 and is_space(b) {
+      break
+    }
+    i++
+  }
+  i << MARKS_AT | marks
+}
+
+// Is the text exactly `word`, in capitals or not?
+fn is_word(s: Bytes, from: Int, to: Int, word: String) -> Bool {
+  if to - from != word.len() {
+    return false
+  }
+  for i in 0..word.len() {
+    if lower(s.byte(from + i)) != word.byte(i) {
+      return false
+    }
+  }
+  true
+}
+
+// ================================================================ what holds only text
+
+// Is there `</name` at `i`, with a space, `/` or `>` after it? Never for 0, no
+// name: a piece that is read as if it stood in a <script> has no end tag.
+fn is_end_tag(s: Bytes, i: Int, name: Int) -> Bool {
+  let start = known.STARTS[name]
+  let size = known.STARTS[name + 1] - start - 1
+  if name == 0 or i + 2 + size >= s.len() or s.byte(i + 1) != 47 {
+    return false
+  }
+  for k in 0..size {
+    if lower(s.byte(i + 2 + k)) != known.NAMES.byte(start + k) {
+      return false
+    }
+  }
+  let b = s.byte(i + 2 + size)
+  is_space(b) or b == 47 or b == 62
+}
+
+// Where the end tag of `name` starts, or the end of the source.
+fn raw_end(s: Bytes, from: Int, name: Int) -> Int {
+  var i = next_open(s, from)
+  while i < s.len() and not is_end_tag(s, i, name) {
+    i = next_open(s, i + 1)
+  }
+  i
+}
+
+// Is there `<script` at `i`, with a space, `/` or `>` after it?
+private fn is_script(s: Bytes, i: Int) -> Bool {
+  if i + 7 >= s.len() or not is_word(s, i + 1, i + 7, "script") {
+    return false
+  }
+  let b = s.byte(i + 7)
+  is_space(b) or b == 47 or b == 62
+}
+
+/*
+  The same for a <script>, where a `<!--` hides a whole `<script>...</script>`
+  until its `-->`, as pages of 1995 needed. `name` is SCRIPT; the tests of the
+  standard also end it with others.
+*/
+fn script_end(s: Bytes, from: Int, name: Int) -> Int {
+  let n = s.len()
+  var hidden = 0
+  var i = from
+  while true {
+    if hidden == 0 {
+      i = next_open(s, i)
+    }
+    if i >= n {
+      return n
+    }
+    let b = s.byte(i)
+    if b == 45 and hidden > 0 and at(s, i + 1) == 45 and at(s, i + 2) == 62 {
+      hidden = 0
+      i += 2
+    } else if b == 60 {
+      if hidden == 2 {
+        if is_end_tag(s, i, known.SCRIPT) {
+          hidden = 1
+        }
+      } else if is_end_tag(s, i, name) {
+        return i
+      } else if hidden == 1 {
+        if is_script(s, i) {
+          hidden = 2
+        }
+      } else if at(s, i + 1) == 33 and at(s, i + 2) == 45 and at(s, i + 3) == 45 {
+        hidden = 1
+        i++
+      }
+    }
+    i++
+  }
+}
+
+// ================================================================ comments, processing instructions
+
+/*
+  A comment's text starts at `from`, after `<!--`. Its end and where the page
+  goes on are two answers, so there are two functions; `comment_end` gives
+  the place of the `-->`, or -1 when it's never closed.
+*/
+private fn comment_end(s: Bytes, from: Int) -> Int {
+  var i = from
+  while i + 2 < s.len() {
+    if s.byte(i) == 45 and s.byte(i + 1) == 45 {
+      let b = s.byte(i + 2)
+      if b == 62 or (b == 33 and at(s, i + 3) == 62) {
+        return i
+      }
+    }
+    i++
+  }
+  -1
+}
+
+fn comment_text_end(s: Bytes, from: Int) -> Int {
+  if at(s, from) == 62 or (at(s, from) == 45 and at(s, from + 1) == 62) {
+    return from
+  }
+  let end = comment_end(s, from)
+  if end >= 0 {
+    return end
+  }
+  // At the end of the page, what could have been the start of `-->` is left out.
+  let n = s.len()
+  if n - from >= 3 and s.byte(n - 1) == 33 and s.byte(n - 2) == 45 and s.byte(n - 3) == 45 {
+    return n - 3
+  }
+  if n - from >= 2 and s.byte(n - 1) == 45 and s.byte(n - 2) == 45 {
+    return n - 2
+  }
+  n - from >= 1 and s.byte(n - 1) == 45 ? n - 1 : n
+}
+
+fn after_comment(s: Bytes, from: Int, end: Int) -> Int {
+  if end == from {
+    if at(s, from) == 62 {
+      return from + 1
+    }
+    if at(s, from) == 45 and at(s, from + 1) == 62 {
+      return from + 2
+    }
+  }
+  if at(s, end) == 45 and at(s, end + 1) == 45 {
+    if at(s, end + 2) == 62 {
+      return end + 3
+    }
+    if at(s, end + 2) == 33 and at(s, end + 3) == 62 {
+      return end + 4
+    }
+  }
+  s.len()
+}
+
+// The next `>`, or the end.
+fn next_close(s: Bytes, from: Int) -> Int {
+  var i = from
+  while i < s.len() and s.byte(i) != 62 {
+    i++
+  }
+  i
+}
+
+/*
+  Where the target ends of `<?target data>`, which starts at `from`: 0 when
+  it's a comment after all, and -1 when the page ends inside.
+*/
+fn target_end(s: Bytes, from: Int) -> Int {
+  let n = s.len()
+  if from >= n {
+    return -1
+  }
+  if not is_letter(s.byte(from)) and s.byte(from) != 95 {
+    return 0
+  }
+  var i = from
+  while i < n and (is_letter(s.byte(i)) or is_digit(s.byte(i)) or s.byte(i) == 45 or s.byte(i) == 95) {
+    i++
+  }
+  if i == n {
+    return -1
+  }
+  let b = s.byte(i)
+  if not is_space(b) and b != 63 and b != 62 {
+    return 0
+  }
+  is_word(s, from, i, "xml") or is_word(s, from, i, "xml-stylesheet") ? 0 : i
+}
+
+// ================================================================ doctypes
+
+// The parts of a doctype, for `doctype_part`.
+let NAME_FROM = 0
+let NAME_TO = 1
+let PUBLIC_FROM = 2
+let PUBLIC_TO = 3
+let SYSTEM_FROM = 4
+let SYSTEM_TO = 5
+let QUIRKY = 6       // 1 when it's broken: the page is read as in 1998
+let AFTER = 7
+
+/*
+  One part of the doctype whose text starts at `from`, after `<!doctype`; -1
+  for one that isn't there. It's read again for each part: a page has one.
+*/
+fn doctype_part(s: Bytes, from: Int, part: Int) -> Int {
+  let n = s.len()
+  var i = skip_spaces(s, from)
+  let name_from = i
+  while i < n and s.byte(i) != 62 and not is_space(s.byte(i)) {
+    i++
+  }
+  let name_to = i
+  var public_from = -1
+  var public_to = -1
+  var system_from = -1
+  var system_to = -1
+  var quirky = name_from == name_to ? 1 : 0
+  var junk = false
+  i = skip_spaces(s, i)
+  if i < n and s.byte(i) != 62 {
+    var system = false
+    if i + 6 <= n and is_word(s, i, i + 6, "public") {
+      i = skip_spaces(s, i + 6)
+      let quote = at(s, i)
+      if quote == 34 or quote == 39 {
+        i++
+        public_from = i
+        while i < n and s.byte(i) != quote and s.byte(i) != 62 {
+          i++
+        }
+        public_to = i
+        if at(s, i) == quote {
+          i = skip_spaces(s, i + 1)
+          system = at(s, i) == 34 or at(s, i) == 39
+          if not system and at(s, i) != 62 {
+            quirky = 1
+          }
+        } else {
+          quirky = 1
+        }
+      } else {
+        quirky = 1
+      }
+    } else if i + 6 <= n and is_word(s, i, i + 6, "system") {
+      i = skip_spaces(s, i + 6)
+      system = at(s, i) == 34 or at(s, i) == 39
+      if not system {
+        quirky = 1
+      }
+    } else {
+      quirky = 1
+    }
+    if system {
+      let quote = s.byte(i)
+      i++
+      system_from = i
+      while i < n and s.byte(i) != quote and s.byte(i) != 62 {
+        i++
+      }
+      system_to = i
+      if at(s, i) != quote {
+        quirky = 1
+      } else {
+        i = skip_spaces(s, i + 1)
+        junk = i < n and s.byte(i) != 62
+      }
+    }
+    i = next_close(s, i)
+  }
+  if i >= n and not junk {
+    quirky = 1
+  }
+  match part {
+    0 -> name_from
+    1 -> name_to
+    2 -> public_from
+    3 -> public_to
+    4 -> system_from
+    5 -> system_to
+    6 -> quirky
+    _ -> i < n ? i + 1 : n
+  }
+}

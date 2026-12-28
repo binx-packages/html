@@ -1,0 +1,350 @@
+/*
+  reading/stack.bx: the elements that are open. An inner part of the html
+  package: use `import html`.
+
+  The stack has an entry per element: its node << NODE_AT, its name's number
+  << 2, and its namespace. `depth` says how many entries count: what's above
+  is left from before. Nothing here changes it: the answers are depths, how
+  many elements stay open.
+*/
+
+import names.known
+import tree.arena
+
+let NODE_AT = 32
+let NAMED = 4294967295   // the name and the namespace of an entry
+
+// ================================================================ one entry
+
+@inline
+fn entry(node: Int, name: Int, space: Int) -> Int {
+  node << 32 | name << 2 | space
+}
+
+@inline
+fn node(entry: Int) -> Int {
+  entry >> 32
+}
+
+@inline
+fn called(entry: Int) -> Int {
+  (entry & 4294967295) >> 2
+}
+
+// Its name's number when it's HTML's own element, or 0.
+@inline
+fn html_name(entry: Int) -> Int {
+  entry & 3 == 0 ? (entry & 4294967295) >> 2 : 0
+}
+
+// What the rules say of it: known.IS_SPECIAL and the others.
+@inline
+fn flags(entry: Int) -> Int {
+  let name = (entry & 4294967295) >> 2
+  if entry & 3 == 0 {
+    name < known.KNOWN ? known.FLAGS[name] : 0
+  } else {
+    foreign_flags(name, entry & 3)
+  }
+}
+
+@noinline
+private fn foreign_flags(name: Int, space: Int) -> Int {
+  if space == arena.SVG {
+    if name == known.FOREIGNOBJECT or name == known.DESC or name == known.TITLE {
+      return known.IS_SPECIAL | known.IS_SCOPE
+    }
+  } else if is_math_text(name) or name == known.ANNOTATION_XML {
+    return known.IS_SPECIAL | known.IS_SCOPE
+  }
+  0
+}
+
+// Text and HTML can stand in these of MathML.
+@inline
+fn is_math_text(name: Int) -> Bool {
+  name == known.MI or name == known.MO or name == known.MN or name == known.MS or name == known.MTEXT
+}
+
+// ================================================================ is it open?
+
+// Is there an element of HTML with this name, before one that ends the scope?
+@noinline
+fn in_scope(stack: List[Int], depth: Int, name: Int, ends: Int) -> Bool {
+  var i = depth - 1
+  while i >= 0 {
+    let e = stack[i]
+    if e & NAMED == name << 2 {
+      return true
+    }
+    if flags(e) & ends != 0 {
+      return false
+    }
+    i -= 1
+  }
+  false
+}
+
+// `open` counts the open elements by name, which mostly answers at once.
+@inline
+fn has(stack: List[Int], depth: Int, open: List[Int], name: Int, ends: Int) -> Bool {
+  (name >= known.KNOWN or open[name] > 0) and in_scope(stack, depth, name, ends)
+}
+
+let USUAL = 2             // the scope: known.IS_SCOPE
+let IN_LIST = 2050        // and known.IS_LISTS
+let IN_TABLES = 4096      // known.IS_TABLE_SCOPE
+
+fn in_button_scope(stack: List[Int], depth: Int, name: Int) -> Bool {
+  var i = depth - 1
+  while i >= 0 {
+    let e = stack[i]
+    if e & NAMED == name << 2 {
+      return true
+    }
+    if flags(e) & known.IS_SCOPE != 0 or html_name(e) == known.BUTTON {
+      return false
+    }
+    i -= 1
+  }
+  false
+}
+
+// Is h1 to h6 in scope?
+fn has_heading(stack: List[Int], depth: Int) -> Bool {
+  var i = depth - 1
+  while i >= 0 {
+    let f = flags(stack[i])
+    if f & known.IS_HEADING != 0 {
+      return true
+    }
+    if f & known.IS_SCOPE != 0 {
+      return false
+    }
+    i -= 1
+  }
+  false
+}
+
+// Is this very node in scope?
+fn node_in_scope(stack: List[Int], depth: Int, wanted: Int) -> Bool {
+  var i = depth - 1
+  while i >= 0 {
+    if node(stack[i]) == wanted {
+      return true
+    }
+    if flags(stack[i]) & known.IS_SCOPE != 0 {
+      return false
+    }
+    i -= 1
+  }
+  false
+}
+
+// ================================================================ closing
+
+// Close what needs no end tag, but not `except`.
+@noinline
+fn implied(stack: List[Int], depth: Int, except: Int) -> Int {
+  var d = depth
+  while d > 1 and flags(stack[d - 1]) & known.IS_IMPLIED != 0 and html_name(stack[d - 1]) != except {
+    d -= 1
+  }
+  d
+}
+
+fn implied_all(stack: List[Int], depth: Int) -> Int {
+  var d = depth
+  while d > 1 and flags(stack[d - 1]) & known.IS_THOROUGH != 0 {
+    d -= 1
+  }
+  d
+}
+
+// Close until an element with this name is closed. The rules only ask for one
+// that's open. (They often say to close first what needs no end tag: it's
+// above, so it closes either way.)
+@noinline
+fn until(stack: List[Int], depth: Int, name: Int) -> Int {
+  var d = depth - 1
+  while d > 1 and stack[d] & NAMED != name << 2 {
+    d -= 1
+  }
+  d
+}
+
+// Until one is closed that has a flag.
+fn until_flag(stack: List[Int], depth: Int, flag: Int) -> Int {
+  var d = depth - 1
+  while d > 1 and flags(stack[d]) & flag == 0 {
+    d -= 1
+  }
+  d
+}
+
+fn until_cell(stack: List[Int], depth: Int) -> Int {
+  var d = depth - 1
+  while d > 1 and html_name(stack[d]) != known.TD and html_name(stack[d]) != known.TH {
+    d -= 1
+  }
+  d
+}
+
+// Close an open <p>, as nearly every block does.
+@inline
+fn without_p(stack: List[Int], depth: Int, open: List[Int]) -> Int {
+  open[known.P] > 0 ? closed_p(stack, depth) : depth
+}
+
+@noinline
+private fn closed_p(stack: List[Int], depth: Int) -> Int {
+  if not in_button_scope(stack, depth, known.P) {
+    return depth
+  }
+  until(stack, depth, known.P)
+}
+
+// Close down to one of these, which stays open.
+fn to_table(stack: List[Int], depth: Int) -> Int {
+  var d = depth
+  while d > 1 and flags(stack[d - 1]) & known.IS_TABLE_SCOPE == 0 {
+    d -= 1
+  }
+  d
+}
+
+fn to_tbody(stack: List[Int], depth: Int) -> Int {
+  var d = depth
+  while d > 1 {
+    let name = html_name(stack[d - 1])
+    if is_tbody(name) or name == known.TEMPLATE or name == known.HTML {
+      break
+    }
+    d -= 1
+  }
+  d
+}
+
+fn to_row(stack: List[Int], depth: Int) -> Int {
+  var d = depth
+  while d > 1 {
+    let name = html_name(stack[d - 1])
+    if name == known.TR or name == known.TEMPLATE or name == known.HTML {
+      break
+    }
+    d -= 1
+  }
+  d
+}
+
+@inline
+fn is_tbody(name: Int) -> Bool {
+  name == known.TBODY or name == known.THEAD or name == known.TFOOT
+}
+
+// Down to HTML, or a place in SVG or MathML where HTML can stand.
+fn to_html(n: List[Int], stack: List[Int], depth: Int) -> Int {
+  var d = depth
+  while d > 1 {
+    let e = stack[d - 1]
+    if e & 3 == 0 or (e & 3 == arena.SVG and flags(e) != 0) or (e & 3 == arena.MATH and is_math_text(called(e))) {
+      break
+    }
+    if called(e) == known.ANNOTATION_XML and n[node(e)] & arena.HOLDS_HTML != 0 {
+      break
+    }
+    d -= 1
+  }
+  d
+}
+
+// ================================================================ closing by the shape of the stack
+
+/*
+  `</name>` for a name without rules of its own: how many stay open, or 0 when
+  the tag closes nothing.
+*/
+@noinline
+fn after_end(stack: List[Int], depth: Int, name: Int) -> Int {
+  var i = depth - 1
+  while i > 0 {
+    let e = stack[i]
+    if e & NAMED == name << 2 {
+      return i
+    }
+    if flags(e) & known.IS_SPECIAL != 0 {
+      return 0
+    }
+    i -= 1
+  }
+  0
+}
+
+// Which <li>, <dd> or <dt> a new one closes: how many stay open, or 0.
+fn item_before(stack: List[Int], depth: Int, first: Int, second: Int) -> Int {
+  var i = depth - 1
+  while i > 0 {
+    let name = html_name(stack[i])
+    if name != 0 and (name == first or name == second) {
+      return i
+    }
+    if flags(stack[i]) & known.IS_SPECIAL != 0 and name != known.ADDRESS and name != known.DIV and name != known.P {
+      return 0
+    }
+    i -= 1
+  }
+  0
+}
+
+// ================================================================ formatting
+
+// Entries of the same form; 0 is a marker, which formatting doesn't cross.
+
+// Where the last one with this name is, after the last marker; -1 for none.
+fn format_at(list: List[Int], count: Int, name: Int) -> Int {
+  var i = count - 1
+  while i >= 0 and list[i] != 0 {
+    if list[i] & NAMED == name << 2 {
+      return i
+    }
+    i -= 1
+  }
+  -1
+}
+
+// Where this node is, or -1.
+fn place_of(list: List[Int], count: Int, wanted: Int) -> Int {
+  var i = count - 1
+  while i >= 0 and node(list[i]) != wanted {
+    i -= 1
+  }
+  i
+}
+
+// The first that must be opened again: all after it aren't open either.
+fn reopen_from(n: List[Int], list: List[Int], count: Int) -> Int {
+  var i = count
+  while i > 0 and list[i - 1] != 0 and n[node(list[i - 1])] & arena.OPEN == 0 {
+    i -= 1
+  }
+  i
+}
+
+// The first special element above `from` on the stack, or 0.
+fn furthest_block(stack: List[Int], depth: Int, from: Int) -> Int {
+  for i in from + 1..depth {
+    if flags(stack[i]) & known.IS_SPECIAL != 0 {
+      return i
+    }
+  }
+  0
+}
+
+// Where the last <table> or <template> is on the stack, or -1.
+fn foster_at(stack: List[Int], depth: Int) -> Int {
+  var i = depth - 1
+  while i >= 0 and html_name(stack[i]) != known.TABLE and html_name(stack[i]) != known.TEMPLATE {
+    i -= 1
+  }
+  i
+}

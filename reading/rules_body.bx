@@ -1,0 +1,259 @@
+/*
+  reading/rules_body.bx: what tags do inside <body>, where nearly all of a
+  page is. An inner part of the html package: use `import html`.
+
+  Each function gives a plan (plans.bx). `st` holds what a rule may ask about,
+  as bits; `open` counts the open elements of each name.
+*/
+
+import reading.plans.{ADOPT, ADOPT_LINK, AFTER_BODY, AGAIN, CLOSE_FORM, FORMAT, FRAMES, HAS_FORM, IN_ANY_TEMPLATE, IN_FRAMESET, IN_SELECT, IN_TABLE, IS_END, IS_HIDDEN, IS_OVER, IS_SECOND, IS_START, LEAVE, MAKE_ALONE, MARK, MAY_FRAME, NOTHING, NOT_FRAMES, PUT, PUT_ALONE, PUT_MATH, PUT_SVG, QUIRKS, READ_RAW, READ_REST, READ_TITLE, REOPEN, RESET, SCRIPTING, SKIP_LINE, STOP, TO_BODY, TO_HTML, UNMARK, WRONG, arg, down_to, go}
+import names.known
+import reading.rules_head
+import reading.stack.{
+  IN_LIST,
+  USUAL,
+  after_end,
+  has,
+  has_heading,
+  html_name,
+  implied,
+  in_button_scope,
+  item_before,
+  until,
+  until_flag,
+  without_p,
+}
+
+// ================================================================ start tags
+
+@noinline
+fn body_start(tag: Int, st: Int, stack: List[Int], depth: Int, open: List[Int]) -> Int {
+  let rule = tag < known.KNOWN ? known.ON_START[tag] : 0
+  if rule == known.ON_OTHER {
+    return REOPEN | PUT
+  }
+  if rule == known.ON_BLOCK {
+    return down_to(without_p(stack, depth, open)) | PUT
+  }
+  if rule == known.ON_FORMAT {
+    return REOPEN | PUT | FORMAT
+  }
+  if rule == known.ON_LINK {
+    return ADOPT_LINK | REOPEN | PUT | FORMAT
+  }
+  if rule == known.ON_LI {
+    let d = item_before(stack, depth, known.LI, known.LI)
+    return down_to(without_p(stack, d > 0 ? d : depth, open)) | PUT | NOT_FRAMES
+  }
+  if rule == known.ON_ALONE {
+    return REOPEN | PUT_ALONE | NOT_FRAMES
+  }
+  if rule == known.ON_FOR_HEAD {
+    return rules_head.head_start(tag, st)
+  }
+  if rule == known.ON_TITLES {
+    let d = without_p(stack, depth, open)
+    let name = html_name(stack[d - 1])
+    if name < known.KNOWN and known.FLAGS[name] & known.IS_HEADING != 0 {
+      return down_to(d - 1) | PUT | WRONG
+    }
+    return down_to(d) | PUT
+  }
+  if rule == known.ON_TABLE {
+    let d = st & QUIRKS != 0 ? depth : without_p(stack, depth, open)
+    return down_to(d) | PUT | NOT_FRAMES | go(IN_TABLE)
+  }
+  if rule == known.ON_INPUT {
+    return input(st, stack, depth, open)
+  }
+  if rule == known.ON_BUTTON {
+    let d = has(stack, depth, open, known.BUTTON, USUAL) ? until(stack, depth, known.BUTTON) : depth
+    return down_to(d) | REOPEN | PUT | NOT_FRAMES
+  }
+  if rule == known.ON_DD {
+    let d = item_before(stack, depth, known.DD, known.DT)
+    return down_to(without_p(stack, d > 0 ? d : depth, open)) | PUT | NOT_FRAMES
+  }
+  if rule == known.ON_SVG {
+    return REOPEN | PUT_SVG
+  }
+  rare_start(rule, tag, st, stack, depth, open)
+}
+
+private fn input(st: Int, stack: List[Int], depth: Int, open: List[Int]) -> Int {
+  if st & IN_SELECT != 0 {
+    return WRONG
+  }
+  let shows = st & IS_HIDDEN != 0 ? 0 : NOT_FRAMES
+  if has(stack, depth, open, known.SELECT, USUAL) {
+    return down_to(until(stack, depth, known.SELECT)) | REOPEN | PUT_ALONE | shows | WRONG
+  }
+  REOPEN | PUT_ALONE | shows
+}
+
+@noinline
+private fn rare_start(rule: Int, tag: Int, st: Int, stack: List[Int], depth: Int, open: List[Int]) -> Int {
+  if rule == known.ON_PRE {
+    return down_to(without_p(stack, depth, open)) | PUT | SKIP_LINE | NOT_FRAMES
+  }
+  if rule == known.ON_FORM {
+    if st & HAS_FORM != 0 and st & IN_ANY_TEMPLATE == 0 {
+      return WRONG
+    }
+    return down_to(without_p(stack, depth, open)) | PUT
+  }
+  if rule == known.ON_RULER {
+    let d = without_p(stack, depth, open)
+    let inside = has(stack, d, open, known.SELECT, USUAL)
+    return down_to(inside ? implied(stack, d, 0) : d) | PUT_ALONE | NOT_FRAMES
+  }
+  if rule == known.ON_TEXTAREA {
+    return PUT | SKIP_LINE | READ_TITLE | NOT_FRAMES
+  }
+  if rule == known.ON_SELECT {
+    if st & IN_SELECT != 0 {
+      return WRONG
+    }
+    if has(stack, depth, open, known.SELECT, USUAL) {
+      return down_to(until(stack, depth, known.SELECT)) | WRONG
+    }
+    return REOPEN | PUT | NOT_FRAMES
+  }
+  if rule == known.ON_OPTION or rule == known.ON_OPTGROUP {
+    var d = depth
+    if has(stack, depth, open, known.SELECT, USUAL) {
+      d = implied(stack, depth, rule == known.ON_OPTION ? known.OPTGROUP : 0)
+    } else if html_name(stack[depth - 1]) == known.OPTION {
+      d = depth - 1
+    }
+    return down_to(d) | REOPEN | PUT
+  }
+  if rule == known.ON_IFRAME {
+    return PUT | READ_RAW | NOT_FRAMES
+  }
+  if rule == known.ON_NOSCRIPT and st & SCRIPTING == 0 {
+    return REOPEN | PUT
+  }
+  if rule == known.ON_NOSCRIPT or rule == known.ON_NOEMBED {
+    return PUT | READ_RAW
+  }
+  if rule == known.ON_PARAM {
+    return PUT_ALONE
+  }
+  if rule == known.ON_OBJECT {
+    return REOPEN | PUT | MARK | NOT_FRAMES
+  }
+  if rule == known.ON_NOBR {
+    // What it closes is known once the formatting is open again.
+    if st & IS_SECOND == 0 {
+      return REOPEN | AGAIN
+    }
+    let act = has(stack, depth, open, known.NOBR, USUAL) ? ADOPT | WRONG : 0
+    return act | REOPEN | PUT | FORMAT
+  }
+  if rule == known.ON_RB or rule == known.ON_RP {
+    let inside = has(stack, depth, open, known.RUBY, USUAL)
+    return down_to(inside ? implied(stack, depth, rule == known.ON_RP ? known.RTC : 0) : depth) | PUT
+  }
+  if rule == known.ON_MATH {
+    return REOPEN | PUT_MATH
+  }
+  if rule == known.ON_XMP {
+    return down_to(without_p(stack, depth, open)) | REOPEN | PUT | READ_RAW | NOT_FRAMES
+  }
+  if rule == known.ON_PLAIN {
+    return down_to(without_p(stack, depth, open)) | PUT | READ_REST
+  }
+  if rule == known.ON_IMAGE {
+    return REOPEN | PUT_ALONE | NOT_FRAMES | arg(known.IMG) | WRONG
+  }
+
+  // The parts of a whole page, which are there already; or a table's parts
+  // outside one.
+  let bare = depth < 2 or html_name(stack[1]) != known.BODY
+  if rule == known.ON_HTML and open[known.TEMPLATE] == 0 {
+    return TO_HTML | WRONG
+  }
+  if rule == known.ON_BODY and not bare and open[known.TEMPLATE] == 0 {
+    return TO_BODY | NOT_FRAMES | WRONG
+  }
+  if rule == known.ON_FRAMES and not bare and st & MAY_FRAME != 0 {
+    return down_to(1) | FRAMES | PUT | go(IN_FRAMESET) | WRONG
+  }
+  WRONG
+}
+
+// ================================================================ end tags
+
+@noinline
+fn body_end(tag: Int, st: Int, stack: List[Int], depth: Int, open: List[Int]) -> Int {
+  let rule = tag < known.KNOWN ? known.ON_END[tag] : 0
+  if rule == known.ON_END_BLOCK or rule == known.ON_END_DD {
+    if not has(stack, depth, open, tag, USUAL) {
+      return WRONG
+    }
+    return down_to(until(stack, depth, tag))
+  }
+  if rule == known.ON_END_FORMAT {
+    return ADOPT
+  }
+  if rule == known.ON_END_OTHER {
+    let d = after_end(stack, depth, tag)
+    return d > 0 ? down_to(d) : WRONG
+  }
+  if rule == known.ON_END_P {
+    if open[known.P] > 0 and in_button_scope(stack, depth, known.P) {
+      return down_to(until(stack, depth, known.P))
+    }
+    return MAKE_ALONE | arg(known.P) | WRONG
+  }
+  if rule == known.ON_END_LI {
+    if not has(stack, depth, open, known.LI, IN_LIST) {
+      return WRONG
+    }
+    return down_to(until(stack, depth, known.LI))
+  }
+  if rule == known.ON_END_TITLES {
+    return has_heading(stack, depth) ? down_to(until_flag(stack, depth, known.IS_HEADING)) : WRONG
+  }
+  if rule == known.ON_END_FORM {
+    if st & IN_ANY_TEMPLATE == 0 {
+      return CLOSE_FORM
+    }
+    return has(stack, depth, open, known.FORM, USUAL) ? down_to(until(stack, depth, known.FORM)) : WRONG
+  }
+  if rule == known.ON_END_TEMPLATE {
+    return rules_head.template_end(stack, depth, open)
+  }
+  if rule == known.ON_END_OBJECT {
+    return has(stack, depth, open, tag, USUAL) ? down_to(until(stack, depth, tag)) | UNMARK : WRONG
+  }
+  if rule == known.ON_END_BR {
+    return REOPEN | MAKE_ALONE | arg(known.BR) | NOT_FRAMES | WRONG
+  }
+
+  // </body> and </html>
+  if not has(stack, depth, open, known.BODY, USUAL) {
+    return WRONG
+  }
+  rule == known.ON_END_HTML ? go(AFTER_BODY) | AGAIN : go(AFTER_BODY)
+}
+
+// The page ends inside <body>; in a <template>, that closes it first.
+fn body_over(stack: List[Int], depth: Int, open: List[Int]) -> Int {
+  if open[known.TEMPLATE] == 0 {
+    return STOP
+  }
+  down_to(until(stack, depth, known.TEMPLATE)) | UNMARK | LEAVE | RESET | AGAIN | WRONG
+}
+
+// Any token that isn't text or a comment.
+fn in_body(kind: Int, tag: Int, st: Int, stack: List[Int], depth: Int, open: List[Int]) -> Int {
+  if kind == IS_START {
+    body_start(tag, st, stack, depth, open)
+  } else if kind == IS_END {
+    body_end(tag, st, stack, depth, open)
+  } else {
+    kind == IS_OVER ? body_over(stack, depth, open) : NOTHING
+  }
+}

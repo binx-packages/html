@@ -1,0 +1,109 @@
+// The standard's own tests: tools/standard.py says where they come from.
+
+import fs
+import json
+import names.known
+import reading.building
+import reading.plans
+import tests.dump
+import tree.page
+
+fn number(name: String) -> Int {
+  for i in 1..known.KNOWN {
+    if page.known_text(i) == name {
+      return i
+    }
+  }
+  0
+}
+
+fn settings() -> List[Int] {
+  var set = List.filled(building.SETTINGS, 0)
+  set[building.AROUND] = -1
+  set[building.MAX_DEPTH] = 512
+  set[building.MAX_REOPENED] = 100000
+  set
+}
+
+fn tell(wrong: Int, all: Int, first: String) {
+  print("{all - wrong} of {all} pass")
+  assert(wrong == 0, first)
+}
+
+fn test_tokens() -> ! {
+  var wrong = 0
+  var all = 0
+  var first = ""
+  for line in fs.read("tests/data/tokens.txt").trim().split("\n") {
+    let case: List[String] = json.decode(line)
+    var set = settings()
+    set[building.ONLY_TOKENS] = 1
+    set[building.READING] = match case[1] {
+      "RCDATA state" -> plans.READ_TITLE
+      "RAWTEXT state" -> plans.READ_RAW
+      "Script data state" -> plans.READ_SCRIPT
+      "PLAINTEXT state" -> plans.READ_REST
+      "CDATA section state" -> building.READ_CDATA
+      _ -> 0
+    }
+    set[building.READING_NAME] = number(case[2])
+    let got = dump.tokens(page.read(case[0], set))
+    all++
+    if got != case[3] {
+      wrong++
+      if wrong <= 30 {
+        first = first + "{line}\n got {got}\nwant {case[3]}\n\n"
+      }
+    }
+  }
+  tell(wrong, all, first.replace("\0", "NUL"))
+}
+
+/*
+  What these cases want isn't reading: a script that runs and changes the page
+  while it's read, and the copy of the chosen <option> that a browser shows in
+  <selectedcontent>.
+*/
+fn is_for_browsers(file: String, text: String) -> Bool {
+  (file.starts_with("scripted_") and text.contains("<script>")) or text.contains("<selectedcontent></button>")
+}
+
+fn test_trees() -> ! {
+  var left = 0
+  var wrong = 0
+  var all = 0
+  var first = ""
+  for line in fs.read("tests/data/trees.txt").trim().split("\n") {
+    let case: List[String] = json.decode(line)
+    for scripts in [0, 1] {
+      if case[3] == ["on", "off"][scripts] {
+        continue
+      }
+      if is_for_browsers(case[0], case[1]) {
+        left++
+        continue
+      }
+      var set = settings()
+      set[building.WITH_SCRIPTS] = scripts
+      var start = 0
+      if case[2] != "" {
+        let parts = case[2].split(" ")
+        let name = number(parts[parts.len() - 1])
+        set[building.AROUND] = name
+        set[building.AROUND_SPACE] = parts.len() == 1 ? 0 : (parts[0] == "svg" ? 1 : 2)
+        set[building.READING] = parts.len() == 1 ? building.reading_in(name, scripts == 1) : 0
+        start = 8
+      }
+      let got = dump.tree(page.read(case[1], set), start)
+      all++
+      if got != case[4] {
+        wrong++
+        if wrong <= 30 {
+          first = first + "{case[0]} {case[1]} {case[2]} {scripts}\n got\n{got}\nwant\n{case[4]}\n\n"
+        }
+      }
+    }
+  }
+  assert_eq(left, 14)
+  tell(wrong, all, first.replace("\0", "NUL"))
+}

@@ -1,0 +1,105 @@
+/*
+  selecting/program.bx: a CSS selector as numbers. An inner part of the html
+  package: use `import html`.
+
+  `main > p.big, h1` is three parts: `main`, `p.big` with `main` as its parent,
+  and `h1`. Part k is the bit k of a number that says which parts an element
+  fits, so what an element's parents fit is one number too, and a page is gone
+  through once, however long the selector.
+
+  A program starts with HEADER numbers, then PART for each part, then TEST for
+  each test. Words are in a list of bytes; a ref says where, as in arena.bx.
+*/
+
+// ================================================================ the start
+
+let PARTS = 0        // how many
+let ANSWERS = 1      // the bits of the parts that end a selector
+let NEEDS = 2
+let STAGES = 3
+let HEADER = 4
+
+// ---- what must be known of each element: bits of NEEDS
+
+let INDEX = 1        // which child it is
+let LAST_INDEX = 2   // the same, counted from the end
+let TYPES = 4        // both, among those of its name
+let LANG = 8         // the language around it
+let INSIDE = 16      // whether it stands in a disabled <fieldset>
+let PARENTS = 32     // what its parents fit
+let BESIDE = 64      // what its siblings fit
+let WHOLE = 128      // more than one way through the page: `:has`, `:contains`
+
+// ================================================================ a part
+
+let KIND = 0         // STAGE << 8 | kind << 4 | combinator
+let OTHER = 1        // the number of the part at the other end of that
+let FROM = 2         // where its tests start, in the program, and end
+let TO = 3
+let PART = 4
+
+let STAGE_AT = 8
+
+// ---- kinds
+
+let PLAIN = 0        // looks at parents and at siblings before it
+let INNER = 1        // in `:has(...)`: looks at what's in it and after it
+let HAS = 2          // is there one that fits OTHER?
+let HOLDS_TEXT = 3   // `:contains(...)`: marked before anything else
+
+// ---- combinators
+
+let ALONE = 0
+let UNDER = 1        // a b
+let CHILD = 2        // a > b
+let BESIDES = 3      // a + b
+let AFTER = 4        // a ~ b
+
+// ================================================================ a test
+
+// Its number, and two more: `a` and `b`.
+let TEST = 3
+
+let NAME = 1         // a: the name's number; b: the same in <svg>, with its capitals
+let ID = 2           // a: a word, from here to HOLDS b
+let CLASS = 3
+let HAS_ATTR = 4     // a: the attribute's number, and that in <svg> << 32
+let EQUALS = 5       // =
+let WORD = 6         // ~=
+let DASH = 7         // |=
+let STARTS = 8       // ^=
+let ENDS = 9         // $=
+let HOLDS = 10       // *=
+let DIFFERS = 11     // !=
+let ANY_CASE = 64    // with one of those: capitals or not
+
+let ANY = 12         // a: bits of which it has one
+let NO = 13          // a: bits of which it has none
+let NTH = 14         // each a-th child from b on
+let NTH_LAST = 15
+let NTH_TYPE = 16
+let NTH_LAST_TYPE = 17
+let ROOT = 18
+let EMPTY = 19
+let SCOPE = 20
+let CHECKED = 21
+let DISABLED = 22
+let ENABLED = 23
+let LINK = 24
+let INPUT = 25
+let IN_LANG = 26     // a: a word
+let OWN_TEXT = 27    // a: a word
+let NEVER = 28
+
+// ================================================================ what's around an element, for the tests
+
+let AT_BITS = 0
+let AT_INDEX = 1
+let AT_LAST_INDEX = 2
+let AT_TYPE = 3
+let AT_LAST_TYPE = 4
+let AT_LANG = 5
+let AT_INSIDE = 6
+let AT_SCOPE = 7
+let AT_QUIRKS = 8
+let AROUND = 9

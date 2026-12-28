@@ -1,0 +1,126 @@
+// A page as text, the way the standard's tests write it.
+
+import names.known
+import tree.arena
+import tree.page.{Page}
+
+private fn padded(depth: Int) -> String {
+  "| " + "  ".repeat(depth)
+}
+
+private fn attribute(p: Page, name: Int) -> String {
+  let space = name & 3
+  if space == 0 {
+    return p.name(name >> 2)
+  }
+  let whole = p.name(name >> 2)
+  let local = whole.slice((whole.find(":") ?? -1) + 1, whole.len())
+  "{["", "xlink", "xml", "xmlns"][space]} {local}"
+}
+
+// An address of a doctype: 1 for the public one, 2 for the system one.
+fn address(p: Page, node: Int, which: Int) -> Int {
+  p.nodes[p.nodes[node + arena.PLACE] + 1 + which]
+}
+
+fn attributes(p: Page, node: Int) -> List[String] {
+  let start = p.nodes[node + arena.DATA] >> arena.COUNT_AT
+  var out: List[String] = []
+  for i in 0..p.nodes[node + arena.DATA] & arena.COUNT {
+    let name = attribute(p, p.nodes[start + 2 * i])
+    out.push("{name}\0{p.text(p.nodes[start + 2 * i + 1])}")
+  }
+  out.sort()
+  out
+}
+
+fn tree(p: Page, from: Int) -> String {
+  var lines: List[String] = []
+  var node = p.nodes[from + arena.FIRST]
+  var depth = 0
+  while node != 0 {
+    let what = p.nodes[node]
+    let kind = what & arena.KIND
+    var inside = false
+    if kind == arena.ELEMENT {
+      let space = (what & arena.SPACE) >> arena.SPACE_AT
+      let name = p.name(arena.name(what))
+      lines.push("{padded(depth)}<{["", "svg ", "math "][space]}{name}>")
+      for a in attributes(p, node) {
+        lines.push("{padded(depth + 1)}{a.replace("\0", "=\"")}\"")
+      }
+      if arena.name(what) == known.TEMPLATE and space == 0 {
+        lines.push("{padded(depth + 1)}content")
+        depth++
+      }
+      inside = p.nodes[node + arena.FIRST] != 0
+    } else if kind == arena.TEXT {
+      lines.push("{padded(depth)}\"{p.text(p.nodes[node + arena.DATA])}\"")
+    } else if kind == arena.COMMENT {
+      lines.push("{padded(depth)}<!-- {p.text(p.nodes[node + arena.DATA])} -->")
+    } else if kind == arena.INSTRUCTION {
+      let target = p.text(p.nodes[node + arena.PLACE])
+      lines.push("{padded(depth)}<?{target} {p.text(p.nodes[node + arena.DATA])}?>")
+    } else {
+      let public = p.text(address(p, node, 1))
+      let system = p.text(address(p, node, 2))
+      let addresses = public == "" and system == "" ? "" : " \"{public}\" \"{system}\""
+      lines.push("{padded(depth)}<!DOCTYPE {p.text(p.nodes[node + arena.DATA])}{addresses}>")
+    }
+    if inside {
+      depth++
+      node = p.nodes[node + arena.FIRST]
+      continue
+    }
+    if what >> 12 == known.TEMPLATE and what & arena.SPACE == 0 {
+      depth--
+    }
+    while node != from and p.nodes[node + arena.NEXT] == 0 {
+      node = p.nodes[node + arena.PARENT]
+      depth--
+      if p.nodes[node] >> 12 == known.TEMPLATE and p.nodes[node] & arena.SPACE == 0 {
+        depth--
+      }
+    }
+    node = node == from ? 0 : p.nodes[node + arena.NEXT]
+  }
+  lines.join("\n")
+}
+
+fn tokens(p: Page) -> String {
+  var lines: List[String] = []
+  var text = false
+  var node = p.nodes[arena.FIRST]
+  while node != 0 {
+    let what = p.nodes[node]
+    let kind = what & arena.KIND
+    let data = kind == arena.ELEMENT ? "" : p.text(p.nodes[node + arena.DATA])
+    if kind == arena.TEXT and text {
+      lines[lines.len() - 1] = lines[lines.len() - 1] + data
+    } else if kind == arena.TEXT {
+      lines.push("'{data}")
+    } else if kind == arena.COMMENT {
+      lines.push("#{data}")
+    } else if kind == arena.INSTRUCTION {
+      lines.push("?{p.text(p.nodes[node + arena.PLACE])} {data}")
+    } else if kind == arena.DOCTYPE {
+      var line = "!{data}"
+      for which in 1..3 {
+        let a = address(p, node, which)
+        line = line + (a == arena.MISSING ? " -" : " \"{p.text(a)}\"")
+      }
+      lines.push(line + (p.nodes[p.nodes[node + arena.PLACE]] == 1 ? " quirky" : " ok"))
+    } else if what & arena.ENDS != 0 {
+      lines.push("/{p.name(arena.name(what))}")
+    } else {
+      var line = "<{p.name(arena.name(what))}"
+      for a in attributes(p, node) {
+        line = line + "\t{a.replace("\0", "=")}"
+      }
+      lines.push(line + (what & arena.CLOSES != 0 ? " /" : ""))
+    }
+    text = kind == arena.TEXT
+    node = p.nodes[node + arena.NEXT]
+  }
+  lines.join("\n")
+}

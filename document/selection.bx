@@ -1,0 +1,398 @@
+/*
+  document/selection.bx: some nodes of a page as one thing, as jQuery and
+  goquery have them. An inner part of the html package: use `import html`.
+
+  Each step gives a new selection and leaves the one it came from as it was, so
+  there's nothing to undo: keep the earlier one in a variable.
+*/
+
+import document.node.{Node, Nodes, nodes_of, sure}
+import selecting.choose
+import selecting.parse.{Compiled}
+import tree.arena
+import tree.page.{Page}
+import tree.walking.{along, among, beside, is_in, unique}
+
+type Selection implements Nodes {
+  inside: Page
+  found: List[Int]
+
+  fn ids(self) -> List[Int] {
+    self.found
+  }
+
+  fn key(self) -> Int {
+    self.inside.key
+  }
+
+  fn home(self) -> Page {
+    self.inside
+  }
+
+  private fn with(self, ids: List[Int]) -> Selection {
+    Selection(self.inside, ids)
+  }
+
+  // Others of the same page.
+  private fn same_page(self, other: Nodes) -> List[Int] {
+    if other.key() != self.inside.key {
+      panic("html: these nodes are of another page")
+    }
+    other.ids()
+  }
+
+  // ================================================================ which ones
+
+  fn len(self) -> Int {
+    self.found.len()
+  }
+
+  fn is_empty(self) -> Bool {
+    self.found.len() == 0
+  }
+
+  fn nodes(self) -> List[Node] {
+    nodes_of(self.inside, self.found)
+  }
+
+  // From 0; from the end with -1, -2...
+  fn at(self, index: Int) -> Node? {
+    let i = index < 0 ? self.found.len() + index : index
+    i < 0 or i >= self.found.len() ? none : Node(self.inside, self.found[i])
+  }
+
+  fn first(self) -> Node? {
+    self.at(0)
+  }
+
+  fn last(self) -> Node? {
+    self.at(-1)
+  }
+
+  // Those from `from` up to, and not with, `to`.
+  fn slice(self, from: Int, to: Int) -> Selection {
+    self.with(self.found.slice(from, to))
+  }
+
+  // Where a node is among them.
+  fn index_of(self, node: Node) -> Int? {
+    if node.key() != self.inside.key {
+      return none
+    }
+    for i in 0..self.found.len() {
+      if self.found[i] == node.id {
+        return i
+      }
+    }
+    none
+  }
+
+  fn contains(self, node: Node) -> Bool {
+    if node.key() != self.inside.key {
+      return false
+    }
+    for id in self.found {
+      if is_in(self.inside.nodes, node.id, id) {
+        return true
+      }
+    }
+    false
+  }
+
+  // ================================================================ fewer
+
+  // Those that a selector picks too.
+  @code(css)
+  fn filter(self, css: String) -> Selection {
+    self.kept(sure(css), true)
+  }
+
+  // Those that it doesn't.
+  @code(css)
+  fn without(self, css: String) -> Selection {
+    self.kept(sure(css), false)
+  }
+
+  fn kept(self, all: Compiled, wanted: Bool) -> Selection {
+    if 16 * self.found.len() < self.inside.nodes.len() / arena.WIDTH {
+      return self.filter_with(fn(node) => node.fits(all) == wanted)
+    }
+    // For so many, once through the whole page is less work.
+    self.only(choose.choose(self.inside, all, 0, choose.In, false, 0), wanted)
+  }
+
+  private fn only(self, others: List[Int], wanted: Bool) -> Selection {
+    let marks = among(self.found, others)
+    var out: List[Int] = []
+    for i in 0..marks.len() {
+      if (marks[i] == 1) == wanted {
+        out.push(self.found[i])
+      }
+    }
+    self.with(out)
+  }
+
+  // Those that a function says yes to.
+  fn filter_with(self, keep: fn(Node) -> Bool) -> Selection {
+    var out: List[Int] = []
+    for id in self.found {
+      if keep(Node(self.inside, id)) {
+        out.push(id)
+      }
+    }
+    self.with(out)
+  }
+
+  // Those with an element in them that a selector picks.
+  @code(css)
+  fn having(self, css: String) -> Selection {
+    let all = sure(css)
+    self.filter_with(fn(node) => choose.choose(self.inside, all, node.id, choose.In, true, node.id).len() > 0)
+  }
+
+  // Those that are in the other selection too, and those that aren't.
+  fn and_in(self, other: Nodes) -> Selection {
+    self.only(self.same_page(other), true)
+  }
+
+  fn except(self, other: Nodes) -> Selection {
+    self.only(self.same_page(other), false)
+  }
+
+  // ================================================================ more
+
+  // These and the others, each once.
+  fn and(self, other: Nodes) -> Selection {
+    var out = self.found
+    for id in self.same_page(other) {
+      out.push(id)
+    }
+    self.with(unique(out))
+  }
+
+  // The same nodes in the order that the page has them.
+  fn in_order(self) -> Selection {
+    self.with(choose.in_order(self.inside.nodes, self.found, 0))
+  }
+
+  // ================================================================ from these to others
+
+  // The elements in them that a selector picks.
+  @code(css)
+  fn find(self, css: String) -> Selection {
+    self.found_in(sure(css))
+  }
+
+  fn found_in(self, all: Compiled) -> Selection {
+    self.each(fn(id) => choose.choose(self.inside, all, id, choose.In, false, id))
+  }
+
+  private fn each(self, step: fn(Int) -> List[Int]) -> Selection {
+    if self.found.len() == 1 {
+      return self.with(step(self.found[0]))
+    }
+    var out: List[Int] = []
+    for id in self.found {
+      for other in step(id) {
+        out.push(other)
+      }
+    }
+    self.with(unique(out))
+  }
+
+  // `link`'s nearest element, or all of them.
+  private fn go(self, link: Int, all: Bool) -> Selection {
+    let n = self.inside.nodes
+    self.each(fn(id) {
+      if all {
+        return along(n, n[id + link], link, false)
+      }
+      let other = beside(n, id, link)
+      other == 0 ? [] : [other]
+    })
+  }
+
+  // The elements right in them.
+  fn children(self) -> Selection {
+    let n = self.inside.nodes
+    self.each(fn(id) => along(n, n[id + arena.FIRST], arena.NEXT, false))
+  }
+
+  // The same with texts and comments.
+  fn contents(self) -> Selection {
+    let n = self.inside.nodes
+    self.each(fn(id) => along(n, n[id + arena.FIRST], arena.NEXT, true))
+  }
+
+  fn parent(self) -> Selection {
+    let n = self.inside.nodes
+    self.each(fn(id) => n[id + arena.PARENT] == 0 ? [] : [n[id + arena.PARENT]])
+  }
+
+  // Everything they're in, from the nearest one out.
+  fn parents(self) -> Selection {
+    self.go(arena.PARENT, true)
+  }
+
+  fn next(self) -> Selection {
+    self.go(arena.NEXT, false)
+  }
+
+  fn next_all(self) -> Selection {
+    self.go(arena.NEXT, true)
+  }
+
+  fn prev(self) -> Selection {
+    self.go(arena.PREV, false)
+  }
+
+  // From the nearest one back.
+  fn prev_all(self) -> Selection {
+    self.go(arena.PREV, true)
+  }
+
+  // The other elements in the same parent.
+  fn siblings(self) -> Selection {
+    let n = self.inside.nodes
+    self.each(fn(id) => but(along(n, first_beside(n, id), arena.NEXT, false), id))
+  }
+
+  // For each, the nearest that a selector picks: itself, or what it's in.
+  @code(css)
+  fn closest(self, css: String) -> Selection {
+    let all = sure(css)
+    self.each(fn(id) {
+      match Node(self.inside, id).nearest(all) {
+        some(node) -> [node.id]
+        none -> []
+      }
+    })
+  }
+
+  // ---- up to one that a selector picks, without it
+
+  @code(css)
+  fn parents_until(self, css: String) -> Selection {
+    self.until(sure(css), arena.PARENT)
+  }
+
+  @code(css)
+  fn next_until(self, css: String) -> Selection {
+    self.until(sure(css), arena.NEXT)
+  }
+
+  @code(css)
+  fn prev_until(self, css: String) -> Selection {
+    self.until(sure(css), arena.PREV)
+  }
+
+  private fn until(self, all: Compiled, link: Int) -> Selection {
+    let n = self.inside.nodes
+    self.each(fn(id) {
+      var out: List[Int] = []
+      for other in along(n, n[id + link], link, false) {
+        if Node(self.inside, other).fits(all) {
+          break
+        }
+        out.push(other)
+      }
+      out
+    })
+  }
+
+  // ================================================================ what they say
+
+  // Does a selector pick one of them?
+  @code(css)
+  fn matches(self, css: String) -> Bool {
+    let all = sure(css)
+    for id in self.found {
+      if Node(self.inside, id).fits(all) {
+        return true
+      }
+    }
+    false
+  }
+
+  // The text of all of them, joined.
+  fn text(self) -> String {
+    self.texts().join("")
+  }
+
+  // The text of each.
+  fn texts(self) -> List[String] {
+    var out: List[String] = []
+    for node in self.nodes() {
+      out.push(node.text())
+    }
+    out
+  }
+
+  // The first one's.
+  fn attr(self, name: String) -> String? {
+    match self.first() {
+      some(node) -> node.attr(name)
+      none -> none
+    }
+  }
+
+  // Of each that has it.
+  fn attrs(self, name: String) -> List[String] {
+    var out: List[String] = []
+    for node in self.nodes() {
+      match node.attr(name) {
+        some(value) -> out.push(value)
+        none -> {}
+      }
+    }
+    out
+  }
+
+  // Does one of them have the class?
+  fn has_class(self, name: String) -> Bool {
+    for node in self.nodes() {
+      if node.has_class(name) {
+        return true
+      }
+    }
+    false
+  }
+
+  // What's in the first one, as HTML; "" when there's none.
+  @trusted(html)
+  fn html(self) -> String {
+    match self.first() {
+      some(node) -> node.html()
+      none -> ""
+    }
+  }
+
+  // All of them with their tags, one after the other.
+  @trusted(html)
+  fn outer_html(self) -> String {
+    var out: List[String] = []
+    for node in self.nodes() {
+      out.push(node.outer_html())
+    }
+    out.join("")
+  }
+}
+
+private fn but(ids: List[Int], one: Int) -> List[Int] {
+  var out: List[Int] = []
+  for id in ids {
+    if id != one {
+      out.push(id)
+    }
+  }
+  out
+}
+
+private fn first_beside(n: List[Int], node: Int) -> Int {
+  let parent = n[node + arena.PARENT]
+  var first = parent == 0 ? node : n[parent + arena.FIRST]
+  while n[first + arena.PREV] != 0 {
+    first = n[first + arena.PREV]
+  }
+  first
+}

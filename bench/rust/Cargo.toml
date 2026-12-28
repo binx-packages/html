@@ -1,0 +1,12 @@
+[package]
+name = "htmlbench"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+ammonia = "4.2.7"
+scraper = "0.29.0"
+
+[profile.release]
+debug = false

@@ -1,0 +1,428 @@
+/*
+  document/node.bx: one node of a page, as a program sees it. An inner part of
+  the html package: use `import html`.
+*/
+
+import document.selection.{Selection}
+import reading.scanning.{is_space}
+import selecting.choose
+import selecting.parse.{Compiled, compile}
+import tree.arena
+import tree.page.{Page}
+import tree.walking
+import writing.source
+
+// ================================================================ kinds
+
+enum Kind {
+  Whole = "page"                  // the page itself
+  Element = "element"
+  Text = "text"
+  Comment = "comment"
+  Doctype = "doctype"
+  Instruction = "instruction"     // <?target data>
+}
+
+// Where a name comes from: HTML, or the drawings and formulas inside it.
+enum Space {
+  Html = "html"
+  Svg = "svg"
+  MathMl = "mathml"
+}
+
+type Attribute {
+  name: String
+  value: String
+}
+
+/*
+  What a change is done to: one node, or a selection of them.
+*/
+interface Nodes {
+  // Their numbers in the page, and the number of the page.
+  fn ids(self) -> List[Int]
+  fn key(self) -> Int
+
+  // The page itself.
+  fn home(self) -> Page
+}
+
+// A selector that the program wrote: a wrong one stops it, saying where.
+@code(css)
+fn sure(css: String) -> Compiled {
+  match compile(css) {
+    ok(all) -> all
+    err(e) -> panic("html: {e.message}")
+  }
+}
+
+// Bytes that were cut from texts at letters.
+fn as_text(bytes: List[Byte]) -> String {
+  bytes.to_bytes().to_string() ?? ""
+}
+
+// ================================================================ a node
+
+/*
+  An element, a text, a comment: anything in a page. It shows the page as it was
+  when the node was found; changes are made with the page itself
+  (`page.set_text(node, "...")`).
+*/
+type Node implements Nodes {
+  inside: Page
+  id: Int
+
+  fn ids(self) -> List[Int] {
+    [self.id]
+  }
+
+  fn key(self) -> Int {
+    self.inside.key
+  }
+
+  fn home(self) -> Page {
+    self.inside
+  }
+
+  private fn at(self, id: Int) -> Node? {
+    id == 0 ? none : Node(self.inside, id)
+  }
+
+  private fn all(self, ids: List[Int]) -> List[Node] {
+    nodes_of(self.inside, ids)
+  }
+
+  private fn what(self) -> Int {
+    self.inside.nodes[self.id]
+  }
+
+  // ================================================================ what it is
+
+  fn kind(self) -> Kind {
+    match self.what() & arena.KIND {
+      2 -> Element
+      3 -> Text
+      4 -> Comment
+      5 -> Doctype
+      6 -> Instruction
+      _ -> Whole
+    }
+  }
+
+  fn is_element(self) -> Bool {
+    arena.is_element(self.what())
+  }
+
+  // An element's name in small letters, "h1"; what `<!doctype ...>` and
+  // `<?target ...>` name; "" for a text and a comment.
+  fn name(self) -> String {
+    match self.kind() {
+      Element -> self.inside.name(arena.name(self.what()))
+      Doctype -> self.inside.text(self.inside.nodes[self.id + arena.DATA])
+      Instruction -> self.inside.text(self.inside.nodes[self.id + arena.PLACE])
+      _ -> ""
+    }
+  }
+
+  // Whether it belongs to HTML, or to an <svg> or <math> in it.
+  fn space(self) -> Space {
+    match (self.what() & arena.SPACE) >> arena.SPACE_AT {
+      1 -> Svg
+      2 -> MathMl
+      _ -> Html
+    }
+  }
+
+  // The line of the page's text where it starts, from 1; `none` for what the
+  // program put in, and for a doctype.
+  fn line(self) -> Int? {
+    let kind = self.kind()
+    let place = self.inside.nodes[self.id + arena.PLACE]
+    if kind == Whole or kind == Doctype or kind == Instruction or place < 0 {
+      return none
+    }
+    lines_before(self.inside.source, place) + 1
+  }
+
+  // ================================================================ attributes
+
+  fn attr(self, name: String) -> String? {
+    if not self.is_element() {
+      return none
+    }
+    let at = self.attribute_at(name)
+    at < 0 ? none : self.inside.text(self.inside.nodes[at])
+  }
+
+  private fn attribute_at(self, name: String) -> Int {
+    let exact = self.inside.number(name)
+    let at = exact < 0 ? -1 : walking.attribute_at(self.inside.nodes, self.id, exact)
+    if at >= 0 or name == name.lower() {
+      return at
+    }
+    let small = self.inside.number(name.lower())
+    small < 0 ? -1 : walking.attribute_at(self.inside.nodes, self.id, small)
+  }
+
+  fn has_attr(self, name: String) -> Bool {
+    self.is_element() and self.attribute_at(name) >= 0
+  }
+
+  // All of them, as the page has them.
+  fn attrs(self) -> List[Attribute] {
+    var out: List[Attribute] = []
+    if self.is_element() {
+      let data = self.inside.nodes[self.id + arena.DATA]
+      for i in 0..data & arena.COUNT {
+        let at = (data >> arena.COUNT_AT) + 2 * i
+        let name = self.inside.name(self.inside.nodes[at] >> 2)
+        out.push(Attribute(name, self.inside.text(self.inside.nodes[at + 1])))
+      }
+    }
+    out
+  }
+
+  // "" without one.
+  fn id_attr(self) -> String {
+    self.attr("id") ?? ""
+  }
+
+  fn classes(self) -> List[String] {
+    words_of(self.attr("class") ?? "")
+  }
+
+  fn has_class(self, name: String) -> Bool {
+    self.classes().contains(name)
+  }
+
+  // ================================================================ text
+
+  // All the text in it, exactly; of a comment, what it says.
+  fn text(self) -> String {
+    let kind = self.kind()
+    if kind == Comment or kind == Text or kind == Instruction {
+      return self.inside.text(self.inside.nodes[self.id + arena.DATA])
+    }
+    if kind == Doctype {
+      return ""
+    }
+    // One text is all there is in most elements.
+    let first = self.inside.nodes[self.id + arena.FIRST]
+    if first == 0 {
+      return ""
+    }
+    if self.inside.nodes[first] & arena.KIND == arena.TEXT and self.inside.nodes[first + arena.NEXT] == 0 {
+      return self.inside.text(self.inside.nodes[first + arena.DATA])
+    }
+    self.gathered(false)
+  }
+
+  private fn gathered(self, own: Bool) -> String {
+    as_text(walking.text_in(self.inside.nodes, self.inside.source, self.inside.more, self.id, own))
+  }
+
+  // The text that is right in it, not in an element inside.
+  fn own_text(self) -> String {
+    self.gathered(true)
+  }
+
+  // Each piece of text in it, exactly.
+  fn texts(self) -> List[String] {
+    var out: List[String] = []
+    for id in walking.texts_in(self.inside.nodes, self.id) {
+      out.push(self.inside.text(self.inside.nodes[id + arena.DATA]))
+    }
+    out
+  }
+
+  /*
+    The text as a reader sees it: a line for each paragraph, title, item and
+    <br>, spaces made one, nothing of <script> and <style>. Empty lines are left
+    out.
+  */
+  fn lines(self) -> List[String] {
+    let text = as_text(walking.lines_in(self.inside.nodes, self.inside.source, self.inside.more, self.id))
+    var out: List[String] = []
+    for line in text.split("\n") {
+      if line != "" {
+        out.push(line)
+      }
+    }
+    out
+  }
+
+  // The same in one line.
+  fn words(self) -> String {
+    self.lines().join(" ")
+  }
+
+  // ================================================================ HTML
+
+  private fn written(self, how: Int) -> String {
+    let inner = self.id == 0 ? source.INNER : 0
+    as_text(
+      source.write(
+        self.inside.nodes,
+        self.inside.source,
+        self.inside.more,
+        self.inside.names,
+        self.id,
+        how | inner,
+      ),
+    )
+  }
+
+  // What's in it, as HTML.
+  @trusted(html)
+  fn html(self) -> String {
+    self.written(source.INNER)
+  }
+
+  // The same with its own tag.
+  @trusted(html)
+  fn outer_html(self) -> String {
+    self.written(0)
+  }
+
+  // `outer_html` for a person to read: a line for each block, two spaces for
+  // each level.
+  @trusted(html)
+  fn readable(self) -> String {
+    self.written(source.READABLE)
+  }
+
+  // ================================================================ around it
+
+  // What it's in; `none` for the page and for what was taken out of it.
+  fn parent(self) -> Node? {
+    let parent = self.inside.nodes[self.id + arena.PARENT]
+    parent == 0 and not self.is_top() ? none : Node(self.inside, parent)
+  }
+
+  private fn is_top(self) -> Bool {
+    let first = self.inside.nodes[arena.FIRST]
+    self.id != 0 and (self.id == first or self.inside.nodes[self.id + arena.PREV] != 0)
+  }
+
+  // The elements it's in, from the nearest one out.
+  fn parents(self) -> List[Node] {
+    self.all(walking.along(self.inside.nodes, self.inside.nodes[self.id + arena.PARENT], arena.PARENT, false))
+  }
+
+  // The elements right in it.
+  fn children(self) -> List[Node] {
+    self.all(walking.along(self.inside.nodes, self.inside.nodes[self.id + arena.FIRST], arena.NEXT, false))
+  }
+
+  // The same with texts and comments.
+  fn contents(self) -> List[Node] {
+    self.all(walking.along(self.inside.nodes, self.inside.nodes[self.id + arena.FIRST], arena.NEXT, true))
+  }
+
+  // Every element in it, however deep.
+  fn descendants(self) -> List[Node] {
+    self.all(walking.elements_in(self.inside.nodes, self.id))
+  }
+
+  // The element after it, and before it, in the same parent.
+  fn next(self) -> Node? {
+    self.at(walking.beside(self.inside.nodes, self.id, arena.NEXT))
+  }
+
+  fn prev(self) -> Node? {
+    self.at(walking.beside(self.inside.nodes, self.id, arena.PREV))
+  }
+
+  // Is the other one in it, or the same?
+  fn contains(self, other: Node) -> Bool {
+    self.key() == other.key() and walking.is_in(self.inside.nodes, other.id, self.id)
+  }
+
+  // ================================================================ searching
+
+  // The first element in it that a CSS selector picks.
+  @code(css)
+  fn find(self, css: String) -> Node? {
+    self.first_of(sure(css))
+  }
+
+  fn first_of(self, all: Compiled) -> Node? {
+    let found = choose.choose(self.inside, all, self.id, choose.In, true, self.id)
+    found.len() == 0 ? none : Node(self.inside, found[0])
+  }
+
+  // All of them.
+  @code(css)
+  fn find_all(self, css: String) -> List[Node] {
+    self.all(choose.choose(self.inside, sure(css), self.id, choose.In, false, self.id))
+  }
+
+  // The same as one thing, to filter and to change.
+  @code(css)
+  fn pick(self, css: String) -> Selection {
+    Selection(self.inside, choose.choose(self.inside, sure(css), self.id, choose.In, false, self.id))
+  }
+
+  // Would a selector pick it?
+  @code(css)
+  fn matches(self, css: String) -> Bool {
+    self.fits(sure(css))
+  }
+
+  fn fits(self, all: Compiled) -> Bool {
+    self.is_element() and choose.choose(self.inside, all, self.id, choose.Only, true, self.id).len() > 0
+  }
+
+  // The nearest that a selector picks: itself, or what it's in.
+  @code(css)
+  fn closest(self, css: String) -> Node? {
+    self.nearest(sure(css))
+  }
+
+  fn nearest(self, all: Compiled) -> Node? {
+    if self.fits(all) {
+      return self
+    }
+    for up in self.parents() {
+      if up.fits(all) {
+        return up
+      }
+    }
+    none
+  }
+}
+
+// ================================================================ small ones
+
+fn nodes_of(inside: Page, ids: List[Int]) -> List[Node] {
+  var out: List[Node] = []
+  for id in ids {
+    out.push(Node(inside, id))
+  }
+  out
+}
+
+// The words of a `class`: what has spaces between.
+fn words_of(text: String) -> List[String] {
+  var out: List[String] = []
+  var start = 0
+  for i in 0..text.len() + 1 {
+    if i == text.len() or is_space(text.byte(i)) {
+      if i > start {
+        out.push(text.slice(start, i))
+      }
+      start = i + 1
+    }
+  }
+  out
+}
+
+private fn lines_before(s: Bytes, place: Int) -> Int {
+  var lines = 0
+  for i in 0..place {
+    if s.byte(i) == 10 {
+      lines++
+    }
+  }
+  lines
+}

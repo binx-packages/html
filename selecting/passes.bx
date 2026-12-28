@@ -1,0 +1,503 @@
+/*
+  selecting/passes.bx: which elements a selector picks. An inner part of the
+  html package: use `import html`. program.bx explains the numbers.
+
+  `pick` is for most selectors: it goes through the page once, and what it
+  keeps is as long as the page is deep. `pick_whole` is for `:has`,
+  `:contains` and places counted by name: it lists the elements first, and
+  goes through the list forward and backward, once for each stage.
+
+  Both take time in proportion to the page and the selector, whatever is in
+  them: nothing is tried again.
+*/
+
+import reading.scanning.{lower}
+import selecting.program.{
+  ALONE,
+  ANSWERS,
+  AROUND,
+  AT_BITS,
+  AT_INDEX,
+  AT_INSIDE,
+  AT_LANG,
+  AT_LAST_INDEX,
+  AT_LAST_TYPE,
+  AT_QUIRKS,
+  AT_SCOPE,
+  AT_TYPE,
+  BESIDES,
+  CHILD,
+  HEADER,
+  INDEX,
+  INSIDE,
+  LANG,
+  LAST_INDEX,
+  NEEDS,
+  PARENTS,
+  PART,
+  PARTS,
+  STAGES,
+  STAGE_AT,
+  TYPES,
+  UNDER,
+}
+import selecting.tests.{fits, inside, lang_of}
+import tree.arena.{DATA, ELEMENT, FIRST, KIND, MISSING, NAME_AT, NEXT, PARENT, PREV, SPACE_AT, TEXT, from, length}
+
+// ================================================================ what is asked
+
+// By place in the list `ask`.
+let ROOT = 0         // look in this node
+let ITSELF = 1       // 1: and at the node itself, 2: at nothing else
+let ONE = 2          // 1: the first is enough
+let SCOPE = 3        // what `:scope` is
+let QUIRKY = 4
+let WITHIN = 5       // only those in this node, though the whole page is looked at
+let ASKED = 6
+
+// ================================================================ small ones
+
+@inline
+private fn is_element(what: Int) -> Bool {
+  what & KIND == ELEMENT
+}
+
+// Does the other end of a part's combinator fit?
+@inline
+private fn is_linked(part: Int, other: Int, above: Int, parent: Int, before: Int, beside: Int) -> Bool {
+  let link = part & 15
+  if link == ALONE {
+    true
+  } else if link == UNDER {
+    above >> other & 1 == 1
+  } else if link == CHILD {
+    parent >> other & 1 == 1
+  } else if link == BESIDES {
+    beside >> other & 1 == 1
+  } else {
+    before >> other & 1 == 1
+  }
+}
+
+// Which child an element is, from the start or from the end.
+private fn index_of(n: List[Int], node: Int, link: Int) -> Int {
+  var index = 1
+  var other = n[node + link]
+  while other != 0 {
+    if is_element(n[other]) {
+      index++
+    }
+    other = n[other + link]
+  }
+  index
+}
+
+private fn count_of(n: List[Int], parent: Int) -> Int {
+  var count = 0
+  var child = n[parent + FIRST]
+  while child != 0 {
+    if is_element(n[child]) {
+      count++
+    }
+    child = n[child + NEXT]
+  }
+  count
+}
+
+// ================================================================ one way through
+
+fn pick(n: List[Int], s: Bytes, more: List[Byte], program: List[Int], words: Bytes, ask: List[Int]) -> List[Int] {
+  var found: List[Int] = []
+  let parts = program[PARTS]
+  let answers = program[ANSWERS]
+  let needs = program[NEEDS]
+  let root = ask[ROOT]
+
+  var c = List.filled(AROUND, 0)
+  c[AT_SCOPE] = ask[SCOPE]
+  c[AT_QUIRKS] = ask[QUIRKY]
+  c[AT_LANG] = MISSING
+
+  // By depth: what the elements above fit, and the one right above; the ones
+  // before it, and the one right before; and how many children there are.
+  var above = [0]
+  var parent = [0]
+  var before = [0]
+  var beside = [0]
+  var index = [0]
+  var total = [0]
+  var lang = [MISSING]
+  var within = [0]
+
+  // ---- the elements around the root
+
+  if needs & (PARENTS | LANG | INSIDE) != 0 {
+    var path: List[Int] = []
+    var node = ask[ITSELF] == 0 ? root : n[root + PARENT]
+    while node != 0 {
+      path.push(node)
+      node = n[node + PARENT]
+    }
+    var k = path.len() - 1
+    while k >= 0 {
+      let at = path[k]
+      k -= 1
+      if is_element(n[at]) {
+        c[AT_LANG] = needs & LANG != 0 ? lang_of(n, at, lang[0]) : MISSING
+        c[AT_INSIDE] = within[0]
+        c[AT_INDEX] = needs & INDEX != 0 ? index_of(n, at, PREV) : 0
+        c[AT_LAST_INDEX] = needs & LAST_INDEX != 0 ? index_of(n, at, NEXT) : 0
+        var bits = 0
+        for p in 0..parts {
+          c[AT_BITS] = bits
+          let part = HEADER + PART * p
+          if is_linked(program[part], program[part + 1], above[0], parent[0], 0, 0) and fits(n, s, more, program, words, part, at, c) {
+            bits = bits | 1 << p
+          }
+        }
+        above[0] = above[0] | bits
+        parent[0] = bits
+        lang[0] = c[AT_LANG]
+        within[0] = needs & INSIDE != 0 ? inside(n, at, within[0]) : 0
+      }
+    }
+  }
+
+  // ---- and what's in it
+
+  var depth = 0
+  var node = ask[ITSELF] == 0 ? n[root + FIRST] : root
+  if ask[ITSELF] != 0 and needs & INDEX != 0 {
+    index[0] = index_of(n, root, PREV) - 1
+  }
+  if needs & LAST_INDEX != 0 {
+    total[0] = ask[ITSELF] == 0 ? count_of(n, root) : index_of(n, root, NEXT) + index[0]
+  }
+  while node != 0 {
+    var bits = 0
+    let what = n[node]
+    if is_element(what) {
+      if needs & (INDEX | LAST_INDEX | LANG | INSIDE) != 0 {
+        index[depth] += 1
+        c[AT_INDEX] = index[depth]
+        c[AT_LAST_INDEX] = total[depth] - index[depth] + 1
+        c[AT_LANG] = needs & LANG != 0 ? lang_of(n, node, lang[depth]) : MISSING
+        c[AT_INSIDE] = within[depth]
+      }
+      for p in 0..parts {
+        let part = HEADER + PART * p
+        if is_linked(program[part], program[part + 1], above[depth], parent[depth], before[depth], beside[depth]) {
+          c[AT_BITS] = bits
+          if fits(n, s, more, program, words, part, node, c) {
+            bits = bits | 1 << p
+          }
+        }
+      }
+      if bits & answers != 0 {
+        found.push(node)
+        if ask[ONE] == 1 {
+          break
+        }
+      }
+      before[depth] = before[depth] | bits
+      beside[depth] = bits
+    }
+    if ask[ITSELF] == 2 {
+      break
+    }
+
+    let first = is_element(what) ? n[node + FIRST] : 0
+    if first != 0 {
+      let all = above[depth] | bits
+      let next_lang = c[AT_LANG]
+      let next_within = needs & INSIDE != 0 ? inside(n, node, within[depth]) : 0
+      let next_total = needs & LAST_INDEX != 0 ? count_of(n, node) : 0
+      depth++
+      if depth == above.len() {
+        above.push(0)
+        parent.push(0)
+        before.push(0)
+        beside.push(0)
+        index.push(0)
+        total.push(0)
+        lang.push(0)
+        within.push(0)
+      }
+      above[depth] = all
+      parent[depth] = bits
+      before[depth] = 0
+      beside[depth] = 0
+      index[depth] = 0
+      total[depth] = next_total
+      lang[depth] = next_lang
+      within[depth] = next_within
+      node = first
+      continue
+    }
+    while node != 0 and depth > 0 and n[node + NEXT] == 0 {
+      node = n[node + PARENT]
+      depth -= 1
+    }
+    node = depth == 0 and ask[ITSELF] == 1 ? 0 : n[node + NEXT]
+  }
+  found
+}
+
+// ================================================================ more than one
+
+/*
+  The elements in `root`, one after the other as the page has them, `root`
+  first: 1 for each whose text has the word, with everything in it joined.
+*/
+fn holding(n: List[Int], s: Bytes, more: List[Byte], words: Bytes, w: Int, root: Int) -> List[Int] {
+  let any_case = w & 1 == 1
+  let start = from(w)
+  let size = length(w)
+  var text: List[Byte] = []
+  var begins: List[Int] = []
+  var ends: List[Int] = []
+  var open: List[Int] = []
+  var depth = 0
+  var node = root
+  while true {
+    let kind = n[node] & KIND
+    if kind == TEXT {
+      let ref = n[node + DATA]
+      for i in from(ref)..from(ref) + length(ref) {
+        let b = ref & 1 == 1 ? more[i] : s.byte(i)
+        text.push(any_case ? lower(b) : b)
+      }
+    } else if kind == ELEMENT or node == root {
+      if depth == open.len() {
+        open.push(0)
+      }
+      open[depth] = begins.len()
+      begins.push(text.len())
+      ends.push(text.len())
+    }
+    if n[node + FIRST] != 0 {
+      node = n[node + FIRST]
+      depth++
+      continue
+    }
+    while true {
+      if n[node] & KIND == ELEMENT or node == root {
+        ends[open[depth]] = text.len()
+      }
+      if node == root or n[node + NEXT] != 0 {
+        break
+      }
+      node = n[node + PARENT]
+      depth -= 1
+    }
+    if node == root {
+      break
+    }
+    node = n[node + NEXT]
+  }
+
+  // Where it is, and for each place the first one from there on.
+  var next = List.filled(text.len() + 1, text.len() + 1)
+  var i = text.len() - size
+  while i >= 0 {
+    var k = 0
+    while k < size {
+      let b = words.byte(start + k)
+      if text[i + k] != (any_case ? lower(b) : b) {
+        break
+      }
+      k++
+    }
+    next[i] = k == size ? i : next[i + 1]
+    i -= 1
+  }
+  for e in 0..begins.len() {
+    begins[e] = next[begins[e]] + size <= ends[e] ? 1 : 0
+  }
+  begins
+}
+
+// `marks`: for each element in the root, the root first, the bits of the parts
+// that `holding` was asked for.
+fn pick_whole(n: List[Int], s: Bytes, more: List[Byte], program: List[Int], words: Bytes, ask: List[Int], marks: List[Int]) -> List[Int] {
+  let parts = program[PARTS]
+  let needs = program[NEEDS]
+  let root = ask[ROOT]
+
+  var c = List.filled(AROUND, 0)
+  c[AT_SCOPE] = ask[SCOPE]
+  c[AT_QUIRKS] = ask[QUIRKY]
+
+  // ---- the elements, as the page has them; 0 is what's around the root's own
+
+  var nodes = [0]
+  var up = [0]
+  var prev = [0]
+  var next = [0]
+  var bits = [0]
+  var index = [0]
+  var type_index = [0]
+  var type_last = [0]
+  var totals = [0]           // of an element's children
+  var biggest = 0
+  var node = root
+  var up_now = 0
+  var prev_now = 0
+  var going = true
+  while going {
+    var here = 0
+    if is_element(n[node]) or node == root {
+      here = nodes.len()
+      nodes.push(node)
+      up.push(up_now)
+      prev.push(prev_now)
+      next.push(0)
+      bits.push(marks.len() > 0 ? marks[here - 1] : 0)
+      index.push(index[prev_now] + 1)
+      type_index.push(0)
+      totals.push(0)
+      type_last.push(0)
+      if prev_now != 0 {
+        next[prev_now] = here
+      }
+      totals[up_now] = index[here]
+      prev_now = here
+      let name = n[node] >> NAME_AT
+      biggest = name > biggest ? name : biggest
+    }
+    if here != 0 and n[node + FIRST] != 0 {
+      up_now = here
+      prev_now = 0
+      node = n[node + FIRST]
+      continue
+    }
+    while node != root and n[node + NEXT] == 0 {
+      node = n[node + PARENT]
+      prev_now = up_now
+      up_now = up[up_now]
+    }
+    going = node != root
+    node = going ? n[node + NEXT] : 0
+  }
+  let count = nodes.len()
+
+  // ---- places among those of the same name
+
+  if needs & TYPES != 0 {
+    // The last one so far of each name and namespace, whatever its parent.
+    var last = List.filled(4 * (biggest + 1), 0)
+    for parent in 0..count {
+      var child = parent + 1 < count and up[parent + 1] == parent ? parent + 1 : 0
+      while child != 0 {
+        let what = n[nodes[child]]
+        let key = (what >> NAME_AT) << 2 | (what >> SPACE_AT) & 3
+        let before = last[key]
+        type_index[child] = 1
+        if before != 0 and up[before] == parent {
+          type_index[child] = type_index[before] + 1
+          type_last[before] = child
+        }
+        last[key] = child
+        child = next[child]
+      }
+    }
+    // From the next one of its name to how many there are, itself included.
+    var e = count - 1
+    while e > 0 {
+      type_last[e] = type_last[e] == 0 ? 1 : type_last[type_last[e]] + 1
+      e -= 1
+    }
+  }
+
+  // ---- the language, and the fieldset, around each
+
+  var lang: List[Int] = []
+  var within: List[Int] = []
+  if needs & (LANG | INSIDE) != 0 {
+    lang.push(MISSING)
+    within.push(0)
+    for e in 1..count {
+      let is_one = is_element(n[nodes[e]])
+      lang.push(is_one ? lang_of(n, nodes[e], lang[up[e]]) : MISSING)
+      within.push(is_one ? inside(n, nodes[e], within[up[e]]) : 0)
+    }
+  }
+
+  // ---- the stages
+
+  // Forward: above and before. Backward: below, children and after.
+  var far = List.filled(count, 0)
+  var near = List.filled(count, 0)
+  var wide = List.filled(count, 0)
+  for stage in 0..program[STAGES] {
+    let forward = stage & 1 == 0
+    for e in 0..count {
+      far[e] = 0
+      near[e] = 0
+      wide[e] = 0
+    }
+    var turn = 1
+    while turn < count {
+      let e = forward ? turn : count - turn
+      turn++
+      let at = nodes[e]
+      if forward {
+        far[e] = far[up[e]] | bits[up[e]]
+        wide[e] = prev[e] == 0 ? 0 : wide[prev[e]] | bits[prev[e]]
+      } else {
+        wide[e] = next[e] == 0 ? 0 : wide[next[e]] | bits[next[e]]
+      }
+      if is_element(n[at]) {
+        let beside = forward ? prev[e] : next[e]
+        let right = beside == 0 ? 0 : bits[beside]
+        let close = forward ? bits[up[e]] : near[e]
+        c[AT_INDEX] = index[e]
+        c[AT_LAST_INDEX] = totals[up[e]] - index[e] + 1
+        c[AT_TYPE] = type_index[e]
+        c[AT_LAST_TYPE] = type_last[e]
+        if lang.len() > 0 {
+          c[AT_LANG] = lang[e]
+          c[AT_INSIDE] = within[up[e]]
+        }
+        for p in 0..parts {
+          let part = HEADER + PART * p
+          if program[part] >> STAGE_AT == stage and is_linked(program[part], program[part + 1], far[e], close, wide[e], right) {
+            c[AT_BITS] = bits[e]
+            if fits(n, s, more, program, words, part, at, c) {
+              bits[e] = bits[e] | 1 << p
+            }
+          }
+        }
+      }
+      if not forward {
+        far[up[e]] = far[up[e]] | far[e] | bits[e]
+        near[up[e]] = near[up[e]] | bits[e]
+      }
+    }
+  }
+
+  // ---- the answer: those in the node, which are in a row
+
+  var e = 1
+  while nodes[e] != ask[WITHIN] {
+    e++
+  }
+  var found: List[Int] = []
+  let start = e
+  if ask[ITSELF] == 0 {
+    e++
+  }
+  while e < count and (e == start or up[e] >= start) {
+    if bits[e] & program[ANSWERS] != 0 and is_element(n[nodes[e]]) {
+      found.push(nodes[e])
+      if ask[ONE] == 1 {
+        break
+      }
+    }
+    if ask[ITSELF] == 2 {
+      break
+    }
+    e++
+  }
+  found
+}

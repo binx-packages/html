@@ -1,0 +1,14 @@
+/*
+  html.bx: reads, searches, changes, writes and cleans HTML.
+
+    let page = html.parse(text)
+    for link in page.find_all("main a[href]") {
+      print(link.attr("href") ?? "")
+    }
+*/
+
+export document.document.{Document, Mode, Options, Place, fragment, fragment_in, parse, parse_with}
+export document.node.{Attribute, Kind, Node, Nodes, Space}
+export document.selection.{Selection}
+export document.selector.{Selector, name, quoted, selector}
+export selecting.parse.{Weight}
