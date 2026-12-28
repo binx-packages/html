@@ -1,0 +1,271 @@
+/*
+  tests/hostile_test.bx: pages made to be slow, deep or odd. What is read twice
+  for each tag takes minutes here, and what is read once takes milliseconds.
+*/
+
+import html
+import math
+import time
+
+@trusted(html)
+fn ours(text: String) -> String {
+  text
+}
+
+// A piece again and again, up to 200 kilobytes.
+fn many(piece: String) -> String {
+  piece.repeat(200_000 / piece.len() + 1)
+}
+
+// As many different names: an attribute's, an element's, a class's.
+fn different(before: String, after: String) -> String {
+  var out: List[String] = []
+  for i in 0..20_000 {
+    out.push("{before}{i}{after}")
+  }
+  out.join("")
+}
+
+let PIECES = [
+  "<", "</", "&", "&#", "&a", "&amp", "&CounterClockwiseContourIntegra", "<!", "<!-", "<!--", "<!---", "--!>", "<?", "<a", "<a ", "<a b", "<a b=", "<a b='",
+  "<div>", "</div>", "<b>", "</b>", "<b></p>", "</p>", "</br>", "<p>", "<p><b>", "<b><p>", "<a>", "<a><p>", "</a><a>", "<nobr>", "<i><b></i>", "<b><div></b>",
+  "<font color=red>", "<font color=red><p>", "<b id=x><table>", "<button>", "<li>", "<li><b>", "<dd><dt>", "<h1>", "<form>", "</form>", "<option>", "<select><option>", "<optgroup>",
+  "<table>", "<table><tr><td>", "<table>x", "<table><b>", "<table> x<tr>", "<tr>", "<td>", "</table>", "<caption>", "<col>", "<table><select>", "<table><a>",
+  "<svg>", "</svg>", "<svg><desc>", "<svg><p>", "<math>", "<math><mi>", "<math><annotation-xml encoding=text/html>", "<svg><![CDATA[", "<svg><title><b>",
+  "<template>", "</template>", "<template><tr>", "<script>", "<script><!--", "<script><!--<script>", "<style>", "<textarea>", "<title>", "<noscript>", "<plaintext>", "<xmp>",
+  "<html a=1>", "<body>", "<frameset>", "</body>", "</html>x", "<!DOCTYPE html>", "\0", "\r\n", "é", " ", "<ruby><rt>", "<object>", "<marquee><b>", "<applet></b>",
+]
+
+fn quick(name: String, work: fn() -> Int) {
+  let start = time.now_ns()
+  let _done = work()
+  let took = (time.now_ns() - start) / 1_000_000
+  assert(took < 2000, "{name}: {took} ms")
+}
+
+fn test_reading_and_cleaning_stay_quick() {
+  for piece in PIECES {
+    let text = many(piece)
+    quick("reading {piece}", fn() => html.parse(text).whole().contents().len())
+    quick("cleaning {piece}", fn() => html.clean(text).len())
+  }
+  let shapes = [
+    "<p " + different("a", "=1 "),
+    "<p " + different("a", " ") + "><b>" + "<p " + different("a", " "),
+    different("<x", ">"),
+    different("<p class=c", ">"),
+    different("<b id=", ">x"),
+    different("<b id=", "><p>"),
+    different("<b a", "><p>"),
+    "<b><i><u><s><a href=x>".repeat(20) + many("<p>x</p>"),
+    "<table>".repeat(500) + many("x<b>"),
+    "<div>".repeat(600) + many("<p>x</p>") + many("</div>"),
+    "<b>".repeat(500) + many("<div></b>"),
+    many("<!--") + many("-->"),
+    "<a href=\"" + many("&amp;") + "\">",
+    "<img srcset=\"" + many("a.png 1x,") + "\">",
+    "<a href=\"" + many("\t") + "javascript:x()\">",
+  ]
+  for i in 0..shapes.len() {
+    quick("reading shape {i}", fn() => html.parse(shapes[i]).whole().contents().len())
+    quick("cleaning shape {i}", fn() => html.clean(shapes[i]).len())
+  }
+}
+
+fn test_a_page_grows_little() {
+  // What is read has a limit, and so has what is written.
+  for piece in PIECES {
+    let text = many(piece)
+    let page = html.parse(text)
+    assert(page.html().len() < 40 * text.len(), piece)
+    assert(page.page.nodes.len() < 60 * text.len(), piece)
+    assert(page.readable().len() < 200 * text.len(), piece)
+  }
+  // Without the limit on what is opened again, this is a gigabyte.
+  var open: List[String] = []
+  for i in 0..500 {
+    open.push("<b a{i}=1>")
+  }
+  let text = open.join("") + many("<p></p>")
+  assert(html.parse(text).html().len() < 30_000_000)
+}
+
+fn test_how_deep_it_goes() {
+  for piece in ["<div>", "<b>", "<svg>", "<table><tr><td>", "<template>", "<math><mi>", "<b><div></b>"] {
+    let page = html.parse(many(piece))
+    var most = 0
+    for node in page.pick(":not(:has(*))").nodes().slice(0, 50) {
+      let deep = node.parents().len()
+      most = deep > most ? deep : most
+    }
+    // A <tr> alone brings its <tbody>: that isn't counted.
+    assert(most <= 514, "{piece}: {most}")
+  }
+  let page = html.parse_with(many("<div>"), html.Options(max_depth: 3))
+  assert(page.pick("div div div div div div div div").len() == 0)
+}
+
+fn test_searching_stays_quick() -> ! {
+  let flat = html.parse(ours(many("<p class='a b'><b>x</b></p>")))
+  let deep = html.parse(ours("<div class=a>".repeat(500) + many("<p>x</p>")))
+  let long = html.parse(ours("<ul>" + many("<li>x")))
+  let selectors = [
+    "p p p p p p p p p p p p p p p p p p p p p p p p p p p p p p",
+    "div div div div div div div div div div div div div div div p",
+    "div > div > div div > div ~ p + p",
+    "* * * * * * * * * * * * *",
+    "* ~ * ~ * ~ * ~ * ~ *",
+    "p + p + p + p + p + p + p + p",
+    ":has(:has(:has(:has(:has(p)))))",
+    ":not(:not(:not(:not(:not(p)))))",
+    ":has(~ p ~ p ~ p)",
+    ":nth-child(2n+1):nth-last-child(3n):nth-of-type(2n):nth-last-of-type(5n+1)",
+    ":contains(x):contains(y):contains('xx')",
+    ":is(div, p):is(.a *, p ~ *):where(:has(*))",
+    "[class~=a][class*='a b'][class$=b]",
+    ":lang(fr) :lang(en)",
+    "p:only-child, div:only-of-type, li:last-child",
+  ]
+  for css in selectors {
+    let some = html.selector(css)
+    for page in [flat, deep, long] {
+      quick(css, fn() => some.find_all(page.whole()).len())
+    }
+  }
+  let most = html.selector("p b,".repeat(499) + "p")
+  quick("many selectors", fn() => most.find_all(flat.whole()).len())
+}
+
+fn test_steps_stay_quick() {
+  for page in [html.parse(ours("<ul>" + many("<li><b>x</b>"))), html.parse(ours("<div>".repeat(500) + many("<p>x</p>")))] {
+    let all = page.pick("body *")
+    quick("children", fn() => all.children().len() + all.contents().len())
+    quick("up", fn() => all.parent().len() + all.parents().len() + all.parents_until("body").len())
+    quick("beside", fn() => all.next().len() + all.prev().len() + all.siblings().len())
+    quick("beside, all", fn() => all.next_all().len() + all.prev_all().len() + all.next_until("ul").len() + all.prev_until("ul").len())
+    quick("closest", fn() => all.closest("ul, div").len() + all.having("b").len() + all.find("b").len())
+    quick("find in each", fn() => all.find("body * b").len() + all.filter("body *").len() + all.without("b").len())
+    quick("sets", fn() => all.and(all).len() + all.except(all).len() + all.and_in(all).len() + all.in_order().len())
+  }
+}
+
+fn test_changes_stay_quick() {
+  var page = html.parse(ours("<ul>" + many("<li><b>x</b>")))
+  let start = time.now_ns()
+  page.add_class(page.pick("li"), "a")
+  page.set_attr(page.pick("li"), "title", "b")
+  page.wrap(page.pick("b"), "<i></i>")
+  page.wrap_inner(page.pick("b"), "<u></u>")
+  page.append(page.pick("li"), "<s>y</s>")
+  page.copy(page.pick("s"), html.After, page.pick("ul").nodes()[0])
+  page.move(page.pick("ul ~ s"), html.First, page.pick("ul").nodes()[0])
+  page.unwrap(page.pick("u"))
+  page.rename(page.pick("i"), "em")
+  page.set_text(page.pick("b"), "z")
+  page.remove(page.pick("li:nth-child(2n)"))
+  let took = (time.now_ns() - start) / 1_000_000
+  assert(took < 5000, "{took} ms")
+}
+
+// ---------------------------------------------------------------- at random
+
+let TAGS = ["a", "b", "p", "div", "table", "tr", "td", "tbody", "caption", "col", "select", "option", "svg", "math", "mi", "desc", "foreignObject", "title", "style", "script", "template", "li", "ul", "form", "button", "nobr", "h1", "textarea", "frameset", "body", "html", "head", "br", "input", "annotation-xml", "font", "x-y", "plaintext", "noscript", "iframe", "image", "ruby", "rt", "pre"]
+let BITS = ["x", " ", "&amp;", "&", "&lt", "<!--", "-->", "\0", "\n", "é", "<", ">", "\"", "'", "=", "/", "<![CDATA[", "]]>", "<!DOCTYPE html>", "<?a b?>", "<!", "</", "javascript:", "onclick"]
+let ATTRIBUTES = [" id=a", " class='a b'", " href=javascript:x()", " href=/a", " onclick=x()", " title='<b>'", " color=red", " encoding=text/html", " type=hidden", " a=\"&quot;\"", " src=x", " style='color:red'", "/"]
+
+fn one(from: List[String]) -> String {
+  from[math.random_int(0, from.len() - 1)]
+}
+
+fn random_page() -> String {
+  var out: List[String] = []
+  for _i in 0..math.random_int(1, 40) {
+    let kind = math.random_int(0, 9)
+    if kind < 5 {
+      var tag = "<" + one(TAGS)
+      while math.random_int(0, 3) == 0 {
+        tag = tag + one(ATTRIBUTES)
+      }
+      out.push(tag + ">")
+    } else if kind < 8 {
+      out.push("</{one(TAGS)}>")
+    } else {
+      out.push(one(BITS))
+    }
+  }
+  out.join("")
+}
+
+// Every link of the tree has its other half.
+fn is_whole(page: html.Document) -> Bool {
+  let n = page.page.nodes
+  for node in page.whole().descendants() {
+    let id = node.id
+    let parent = n[id + 1]
+    let prev = n[id + 2]
+    let next = n[id + 3]
+    if (prev == 0 ? n[parent + 4] != id : n[prev + 3] != id) or (next == 0 ? n[parent + 5] != id : n[next + 2] != id) {
+      return false
+    }
+  }
+  true
+}
+
+fn test_any_text_at_all() {
+  for _i in 0..20_000 {
+    let text = random_page()
+    var page = html.parse(text)
+    assert(is_whole(page), text)
+    let _readable = page.readable()
+    let _words = page.words()
+    let _tokens = html.tokens(text).len()
+
+    // What was cleaned has nothing to clean.
+    let left = html.clean(text)
+    assert_eq(html.parse(ours(html.clean(left))).text(), html.parse(ours(left)).text())
+    assert(html.parse(ours(left)).pick("script, style, svg, math, iframe, form, [onclick], [id], [style], [href^=j]").is_empty(), "{text}\n{left}")
+
+    // Any changes leave a whole tree.
+    for _k in 0..3 {
+      let some = page.pick(ours_css(one(["b", "p, div", "table *", "td", "a", ":empty", "body > *", ".a"])))
+      match math.random_int(0, 8) {
+        0 -> page.unwrap(some)
+        1 -> page.wrap(some, "<div><p></p></div>")
+        2 -> page.replace(some, "<i>1</i><tr><td>2")
+        3 -> page.wrap_inner(some, "<b></b>")
+        4 -> page.copy(some, html.First, page.whole())
+        5 -> page.remove(some)
+        6 -> page.wrap_all(some, "<u></u>")
+        7 -> page.after(some, "x<!--y-->")
+        _ -> page.set_html(some, "<li>z")
+      }
+    }
+    assert(is_whole(page), text)
+    let _html = page.html()
+  }
+}
+
+@trusted(code)
+fn ours_css(text: String) -> String {
+  text
+}
+
+fn test_any_selector_at_all() {
+  let page = html.parse("<div class=a id=b><p>x<p title=y>z</div>")
+  let signs = ["a", "div", "p", ".a", "#b", "[", "]", "title", "=", "'", "\"", ":", "::", "not", "has", "is", "nth-child", "(", ")", ",", " ", ">", "+", "~", "*", "2n+1", "odd", "\\", "|", "$=", "/*", "*/", "é", "-", "contains", "lang", "i"]
+  var read = 0
+  for _i in 0..20_000 {
+    var css = ""
+    for _k in 0..math.random_int(1, 10) {
+      css = css + one(signs)
+    }
+    match html.selector(css) {
+      ok(some) -> {
+        read++
+        let _found = some.find_all(page.whole())
+      }
+      err(e) -> assert(e.message.starts_with("the selector `"), e.message)
+    }
+  }
+  assert(read > 500, "{read}")
+}

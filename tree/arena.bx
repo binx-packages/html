@@ -28,7 +28,7 @@ let WIDTH = 8
 
 let KIND = 15
 
-let GONE = 0
+// 0 is a node that is gone.
 let PAGE = 1
 let ELEMENT = 2
 let TEXT = 3
@@ -63,16 +63,13 @@ let NAME_AT = 12
 let COUNT_AT = 24
 let COUNT = 16777215
 
-// An attribute is its name's number << 2, with its namespace, and a ref.
-let XLINK = 1
-let XML = 2
-let XMLNS = 3
+// An attribute is two numbers: its name's number << 2, with its namespace (1
+// xlink's, 2 xml's, 3 xmlns's); and a ref.
 
 // ================================================================ refs
 
-// Where a text starts, how long it is, and 1 when it's in `more`.
-let FROM_AT = 31
-let LENGTH = 1073741823
+// A ref is where a text starts << 31, how long it is << 1, and 1 when it's in
+// `more`.
 
 // No text at all: a doctype without an address.
 let MISSING = -1

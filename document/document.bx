@@ -35,6 +35,10 @@ type Options {
   // again in all: a page of a kilobyte could ask for millions.
   max_reopened: Int = 100_000
 
+  // The longest page: what comes after isn't read. 0 is as much as fits, which is
+  // a gigabyte.
+  max_bytes: Int = 0
+
   // What the server says that a page is written in, for `parse_bytes`: "utf-8".
   charset: String = ""
 
@@ -44,6 +48,7 @@ type Options {
     set[building.AROUND] = -1
     set[building.MAX_DEPTH] = self.max_depth < 8 ? 8 : self.max_depth
     set[building.MAX_REOPENED] = self.max_reopened
+    set[building.MAX_BYTES] = self.max_bytes
     set
   }
 }
@@ -168,10 +173,17 @@ type Document {
 
   // The numbers of the nodes to change, after a look at where they're from.
   private fn mine(self, some: Nodes) -> List[Int] {
+    let ids = some.ids()
+    if ids.len() == 0 {
+      return ids
+    }
     if some.key() != self.page.key {
       panic("html: these nodes are of another page: `page.copy(...)` takes them over")
     }
-    some.ids()
+    if some.home().nodes.len() > self.page.nodes.len() {
+      panic("html: these nodes were found in a copy of the page that has changed since: look for them in this one")
+    }
+    ids
   }
 
   private fn is_element(self, id: Int) -> Bool {
@@ -329,18 +341,11 @@ type Document {
   // The same with the place as a value.
   @html(html)
   var fn insert(self, some: Nodes, place: Place, html: String) {
-    var piece = nothing()
-    var read_in = -1
+    var piece = unread(html)
     for id in self.mine(some) {
-      let parent = self.page.nodes[id + arena.PARENT]
-      let into = place == First or place == Last ? id : parent
-      // A piece means other things in a <tr> and in a <p>.
-      let around = self.is_element(into) ? self.page.nodes[into] >> arena.SPACE_AT : known.BODY << 8
-      if around != read_in {
-        piece = read_piece(html, self.options, self.page.name(around >> 8), around & 3)
-        read_in = around
-      }
-      self.copy_in(piece, along(piece.nodes, piece.nodes[arena.WIDTH + arena.FIRST], arena.NEXT, true), id, place)
+      let into = place == First or place == Last ? id : self.page.nodes[id + arena.PARENT]
+      piece = piece.read_in(self.page, into, self.options)
+      self.copy_in(piece.page, piece.tops, id, place)
     }
   }
 
@@ -401,7 +406,13 @@ type Document {
 
   // Copies of nodes, of this page or of another.
   var fn copy(self, some: Nodes, place: Place, to: Node) {
-    self.copy_in(some.home(), some.ids(), self.mine(to)[0], place)
+    let ids = some.ids()
+    if ids.len() > 0 and some.key() == 0 {
+      panic("html: these nodes are of more than one page: copy those of each page")
+    }
+    if ids.len() > 0 {
+      self.copy_in(some.home(), ids, self.mine(to)[0], place)
+    }
   }
 
   // ================================================================ around them
@@ -409,8 +420,10 @@ type Document {
   // Each in a copy of the HTML, in its innermost first element.
   @html(html)
   var fn wrap(self, some: Nodes, html: String) {
+    var piece = unread(html)
     for id in self.mine(some) {
-      self.wrap_in([id], id, html)
+      piece = piece.read_in(self.page, self.page.nodes[id + arena.PARENT], self.options)
+      self.wrap_in([id], piece)
     }
   }
 
@@ -419,27 +432,29 @@ type Document {
   var fn wrap_all(self, some: Nodes, html: String) {
     let ids = self.mine(some)
     if ids.len() > 0 {
-      self.wrap_in(ids, ids[0], html)
+      self.wrap_in(ids, unread(html).read_in(self.page, self.page.nodes[ids[0] + arena.PARENT], self.options))
     }
   }
 
   // What's in each, in a copy of the HTML.
   @html(html)
   var fn wrap_inner(self, some: Nodes, html: String) {
+    var piece = unread(html)
     for id in self.mine(some) {
       let had = along(self.page.nodes, self.page.nodes[id + arena.FIRST], arena.NEXT, true)
-      self.insert(Node(self.page, id), First, html)
+      piece = piece.read_in(self.page, id, self.options)
+      self.copy_in(piece.page, piece.tops, id, First)
       self.move_into(had, self.innermost(self.page.nodes[id + arena.FIRST]))
     }
   }
 
-  @html(html)
-  private var fn wrap_in(self, ids: List[Int], first: Int, html: String) {
+  private var fn wrap_in(self, ids: List[Int], piece: Piece) {
+    let first = ids[0]
     if self.is_loose(first) {
       return
     }
     let prev = self.page.nodes[first + arena.PREV]
-    self.insert(Node(self.page, first), Before, html)
+    self.copy_in(piece.page, piece.tops, first, Before)
     let start = prev == 0 ? self.page.nodes[self.page.nodes[first + arena.PARENT] + arena.FIRST] : self.page.nodes[prev + arena.NEXT]
     self.move_into(ids, self.innermost(start))
   }
@@ -504,6 +519,33 @@ private fn can_be_element(name: String) -> Bool {
   is_letter(name.byte(0)) and can_be_attribute(name)
 }
 
+// ================================================================ pieces
+
+// HTML to put in a page, read once for all the places of the same kind.
+type Piece {
+  html: String
+  page: Page
+  tops: List[Int]
+
+  // What it was read inside: a name and a namespace; -1 before.
+  around: Int
+
+  // HTML means other things in a <tr> and in a <p>.
+  fn read_in(self, page: Page, into: Int, options: Options) -> Piece {
+    let what = page.nodes[into]
+    let around = arena.is_element(what) ? (what >> arena.NAME_AT) << 2 | (what & arena.SPACE) >> arena.SPACE_AT : known.BODY << 2
+    if around == self.around {
+      return self
+    }
+    let made = read_piece(self.html, options, page.name(around >> 2), around & 3)
+    Piece(self.html, made, along(made.nodes, made.nodes[arena.WIDTH + arena.FIRST], arena.NEXT, true), around)
+  }
+}
+
+private fn unread(html: String) -> Piece {
+  Piece(html, Page(source: "".to_bytes(), nodes: [], more: [], names: [], heads: [], quirks: 0, key: 0), [], -1)
+}
+
 // ================================================================ reading
 
 /*
@@ -527,12 +569,13 @@ fn fragment(text: String) -> Document {
 
 /*
   The same as it's read inside this element: `<td>` means something in a "tr",
-  and nothing in a "body". For what goes in an <svg>: "svg path".
+  and nothing in a "body". For what goes in a drawing: "svg", or "svg g".
 */
 fn fragment_in(text: String, around: String, options: Options) -> Document {
   let words = words_of(around)
   let last = words.len() == 0 ? "body" : words[words.len() - 1]
-  let space = words.len() < 2 ? 0 : (words[0] == "svg" ? arena.SVG : arena.MATH)
+  let first = words.len() == 0 ? "" : words[0]
+  let space = first == "svg" ? arena.SVG : (first == "math" ? arena.MATH : arena.HTML)
   var page = read_piece(text, options, last, space)
   // The piece hangs in an <html> that nobody asked for.
   let holder = arena.WIDTH
@@ -542,10 +585,6 @@ fn fragment_in(text: String, around: String, options: Options) -> Document {
   }
   page.take(holder)
   Document(page, options)
-}
-
-private fn nothing() -> Page {
-  Page(source: "".to_bytes(), nodes: [], more: [], names: [], heads: [], quirks: 0, key: 0)
 }
 
 fn read_piece(text: String, options: Options, around: String, space: Int) -> Page {

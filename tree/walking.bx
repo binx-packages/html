@@ -219,7 +219,8 @@ fn lines_in(n: List[Int], s: Bytes, more: List[Byte], root: Int) -> List[Byte] {
   var spaced = false
   var line = 0
   var at = root
-  while at != 0 {
+  var going = true
+  while going {
     let what = n[at]
     if what & KIND == TEXT {
       let ref = n[at + DATA]
@@ -273,7 +274,8 @@ fn lines_in(n: List[Int], s: Bytes, more: List[Byte], root: Int) -> List[Byte] {
     if at == pre {
       pre = 0
     }
-    at = at == root ? 0 : n[at + NEXT]
+    going = at != root
+    at = going ? n[at + NEXT] : root
   }
   out
 }

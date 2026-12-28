@@ -1,0 +1,271 @@
+/*
+  tests/rules_test.bx: each setting of the cleaning rules, and the rules that
+  can't be made. tests/clean_test.bx has the attacks.
+*/
+
+import cleaning.cleaner.{checked_cleaner, clean, cleaner, strip, whole}
+import cleaning.rules
+import cleaning.styles.{styles_left}
+import cleaning.table.{Maker}
+import cleaning.usual
+
+let NO_REL: List[rules.Rel] = []
+
+// Rules without `rel`, so that the links in these tests are short.
+fn plain() -> rules.Rules {
+  rules.Rules(rel: NO_REL)
+}
+
+fn left(set: rules.Rules, text: String) -> String {
+  cleaner(set).clean(text)
+}
+
+fn test_the_usual_rules_are_as_they_were_made() {
+  // tools/usual.bx writes them.
+  var made = Maker(rules.Rules(), [])
+  made.make()
+  assert(made.table == usual.RULES, "run tools/usual.bx again")
+  assert_eq(made.words.to_bytes().to_string() ?? "", usual.WORDS)
+  var text = Maker(rules.no_tags(), [])
+  text.make()
+  assert(text.table == usual.TEXT_RULES, "run tools/usual.bx again")
+  assert_eq(text.words.to_bytes().to_string() ?? "", usual.TEXT_WORDS)
+}
+
+fn test_the_usual() {
+  assert_eq(clean("<p onclick=x()>Bonjour <b>toi</b><script>x()</script></p>"), "<p>Bonjour <b>toi</b></p>")
+  assert_eq(clean("<a href=https://example.com>x</a>"), "<a href=\"https://example.com\" rel=\"noopener noreferrer nofollow\">x</a>")
+  assert_eq(clean("a < b & c"), "a &lt; b &amp; c")
+  assert_eq(clean(""), "")
+  assert_eq(clean("<my-box a=1>x</my-box>"), "x")
+}
+
+fn test_only_the_text() {
+  assert_eq(strip("<h1>Un</h1><p>deux <b>tr</b>ois</p><p> quatre</p>cinq<br>six<script>x()</script>"), "Un deux trois quatre cinq six")
+  assert_eq(strip("<ul><li>a<li>b</ul>&lt;b&gt;"), "a b &lt;b&gt;")
+  assert_eq(left(rules.Rules(elements: {}), "<p>a</p><p>b</p>"), "ab")
+}
+
+fn test_elements_and_attributes() {
+  let set = plain().allow("video", ["src", "controls"]).refuse(["b"]).refuse_attributes("img", ["width"]).refuse_attributes("nothing", ["x"]).allow("a", ["href", "download"])
+  assert_eq(left(set, "<video src=a.mp4 controls autoplay><b>x</b></video>"), "<video src=\"a.mp4\" controls=\"\">x</video>")
+  assert_eq(left(set, "<img src=a width=1 height=2>"), "<img src=\"a\" height=\"2\">")
+  assert_eq(left(set, "<a href=/ download>x</a>"), "<a href=\"/\" download=\"\">x</a>")
+}
+
+fn test_names_of_your_own() {
+  let set = rules.Rules(rel: NO_REL, attributes_from: ["data-", "aria-"], elements_from: ["my-"]).allow("x-map", ["zoom-level", "id"])
+  assert_eq(
+    left(set, "<x-map zoom-level=3 id=m z=1 data-a=1 aria-label=y>a</x-map><my-box zoom-level=1 data-b=2>b</my-box><x-y>c</x-y>"),
+    "<x-map zoom-level=\"3\" id=\"m\" data-a=\"1\" aria-label=\"y\">a</x-map><my-box data-b=\"2\">b</my-box>c",
+  )
+  assert_eq(left(set, "<p>x</p>"), "<p>x</p>")
+}
+
+fn test_a_table_needs_its_parts() {
+  let set = plain().refuse(["table"])
+  assert_eq(left(set, "<table><caption>c</caption><colgroup><col></colgroup><tr><td>1<th>2</table>"), "c12")
+  assert_eq(left(plain().refuse(["tr"]), "<table><tr><td>1</table>"), "<table><tbody>1</tbody></table>")
+  assert_eq(left(plain(), "<table><col span=2><thead><tr><td>1</table>"), "<table><colgroup><col span=\"2\"></colgroup><thead><tr><td>1</td></tr></thead></table>")
+}
+
+fn test_values() {
+  let set = rules.Rules(values: {"input type": ["checkbox"], "ol type": ["a", "i"]}, given: {"input disabled": "", "img loading": "lazy", "my-x data-k": "v"}).allow("input", ["checked"]).allow("my-x", [])
+  assert_eq(left(set, "<input type=CheckBox checked><input type=text>"), "<input type=\"CheckBox\" checked=\"\" disabled=\"\"><input disabled=\"\">")
+  assert_eq(left(set, "<ol type=I><li>x</ol><ol type=1></ol>"), "<ol type=\"I\"><li>x</li></ol><ol></ol>")
+  assert_eq(left(set, "<img src=a loading=eager><my-x data-k=w></my-x>"), "<img src=\"a\" loading=\"lazy\"><my-x data-k=\"v\"></my-x>")
+}
+
+fn test_classes() {
+  let set = rules.Rules(classes: {"*": ["note"], "code": ["language-php"]})
+  assert_eq(left(set, "<p class='a note  b'>x</p><code class=\"language-php\tnote\">y</code><b class=x>z</b><i class>w</i>"), "<p class=\"note\">x</p><code class=\"language-php note\">y</code><b>z</b><i>w</i>")
+}
+
+fn test_styles() {
+  let set = rules.Rules(styles: ["color", "width", "font-family"])
+  assert_eq(left(set, "<p style='COLOR: red; position:fixed; width:calc(100% - (2px + 1px))'>x</p><p style='top:0'>y</p>"), "<p style=\"color: red; width: calc(100% - (2px + 1px))\">x</p><p>y</p>")
+  let all = ["color", "background", "font-family", "margin"]
+  let cases = {
+    "color:#fff;margin:-1px 2.5em !important": "color: #fff; margin: -1px 2.5em !important",
+    "color:RGB(1,2,3)": "color: RGB(1,2,3)",
+    "font-family:'A b',serif;color:red": "font-family: 'A b',serif; color: red",
+    "font-family:'a;b':c;color:red": "color: red",
+    "font-family:'</p>'": "",
+    "font-family:'a": "",
+    "background:url(x)": "",
+    "background:ur l(x)": "",
+    "color:expression(x())": "",
+    "color:(1)": "",
+    "color:rgb(1": "",
+    "color:1)": "",
+    "color:u\\72l(x)": "",
+    "color:/**/red": "",
+    "color:red}p\{": "",
+    "color": "",
+    ":red": "",
+    "color:": "",
+    "color:@x": "",
+    "color:a;;color:b;": "color: a; color: b",
+    "color:a);color:b": "color: b",
+    "font-family:\"é b\"": "font-family: \"é b\""
+  }
+  for style in cases.keys() {
+    assert_eq(styles_left(style, all), cases[style] ?? "")
+  }
+}
+
+fn test_addresses() {
+  let set = rules.Rules(rel: NO_REL, schemes: ["https", "web+coffee-order"], image_schemes: ["https", "cid"], relative: false)
+  assert_eq(left(set, "<a href=http://x>1</a><a href=HTTPS://x>2</a><a href=/x>3</a><a href=//x>4</a><a href=web+coffee-order:x>5</a>"), "<a>1</a><a href=\"HTTPS://x\">2</a><a>3</a><a>4</a><a href=\"web+coffee-order:x\">5</a>")
+  assert_eq(left(set, "<img src=cid:1><img src=http://x><a href=cid:1>x</a><a href=web+coffee-orders-too:x>y</a>"), "<img src=\"cid:1\"><img><a>x</a><a>y</a>")
+  let images = plain().allow("img", ["srcset"])
+  assert_eq(left(images, "<img srcset='a.png 1x, https://x/b.png 2x'><img srcset='a.png, javascript:x() 2x'>"), "<img srcset=\"a.png 1x, https://x/b.png 2x\"><img>")
+}
+
+fn test_images_in_the_address() {
+  let set = rules.Rules(data_images: true)
+  for kind in ["png", "GIF", "jpeg", "webp", "avif"] {
+    let image = "<img src=\"data:image/{kind};base64,iVBORw0KG+/=\">"
+    assert_eq(left(set, image), image)
+    assert_eq(clean(image), "<img>")
+  }
+  for wrong in ["data:image/svg+xml;base64,AA", "data:image/png,AA", "data:image/png;base64,<", "data:text/html;base64,AA", "data:image/png", "data:", "data:imagf/png;base64,AA", "data:image/png;charset=utf-8;base64,AA"] {
+    assert_eq(left(set, "<img src=\"{wrong}\">"), "<img>")
+    assert_eq(left(set, "<a href=\"data:image/png;base64,AA\">x</a>"), "<a>x</a>")
+  }
+}
+
+fn test_a_base() {
+  let set = rules.Rules(rel: NO_REL, base: "https://example.com/a/b?x#y").allow("img", ["srcset"])
+  assert_eq(left(set, "<a href=c>1</a><a href='#d'>2</a><a href=mailto:a@b>3</a><img src=d.png srcset='e.png 1x, https://f/g 2x, , /h'>"), "<a href=\"https://example.com/a/c\">1</a><a href=\"#d\">2</a><a href=\"mailto:a@b\">3</a><img src=\"https://example.com/a/d.png\" srcset=\"https://example.com/a/e.png 1x, https://f/g 2x, https://example.com/h\">")
+  // The answers of the browsers' own `new URL(address, base)`.
+  let cases = {
+    "c": "https://example.com/a/c",
+    "/c/./d/../e": "https://example.com/c/e",
+    "../../c": "https://example.com/c",
+    "..": "https://example.com/",
+    ".": "https://example.com/a/",
+    "c/": "https://example.com/a/c/",
+    "?q": "https://example.com/a/b?q",
+    "#z": "https://example.com/a/b#z",
+    "": "https://example.com/a/b",
+    "//other/x": "https://other/x",
+    "\\\\other\\x": "https://other/x",
+    "c?a/../b": "https://example.com/a/c?a/../b"
+  }
+  for address in cases.keys() {
+    assert_eq(whole("https://example.com/a/b?x#y", address), cases[address] ?? "")
+  }
+  assert_eq(whole("https://example.com", "x"), "https://example.com/x")
+  assert_eq(whole("https://example.com", "?x"), "https://example.com/?x")
+}
+
+fn test_links() {
+  let set = rules.Rules(rel: [rules.Ugc], away_rel: [rules.Nofollow, rules.External], away_in_new_tab: true)
+  assert_eq(left(set, "<a href=/x rel=me target=t>1</a><a href=//x>2</a><a href='/\\x'>3</a><a href=https://x>4</a><a href=tel:1>5</a><a>6</a>"), "<a href=\"/x\" rel=\"ugc\">1</a><a href=\"//x\" rel=\"nofollow external\" target=\"_blank\">2</a><a href=\"/\\x\" rel=\"nofollow external\" target=\"_blank\">3</a><a href=\"https://x\" rel=\"nofollow external\" target=\"_blank\">4</a><a href=\"tel:1\" rel=\"ugc\">5</a><a>6</a>")
+  // The same when each address is looked at by the program.
+  let slow = rules.Rules(rel: [rules.Ugc], away_rel: [rules.Nofollow, rules.External], away_in_new_tab: true, id_prefix: "u-")
+  assert_eq(left(slow, "<a href=/x rel=me target=t>1</a><a href=//x>2</a><a href=javascript:x()>3</a>"), "<a href=\"/x\" rel=\"ugc\">1</a><a href=\"//x\" rel=\"nofollow external\" target=\"_blank\">2</a><a>3</a>")
+  let as_said = rules.Rules(rel: NO_REL, id_prefix: "u-").allow("a", ["rel"])
+  assert_eq(left(as_said, "<a href=/x rel=me>1</a>"), "<a href=\"/x\" rel=\"me\">1</a>")
+}
+
+fn test_frames() {
+  let set = rules.Rules(iframes: ["www.youtube-nocookie.com"], sandbox: [rules.Scripts])
+  assert_eq(left(set, "<iframe src=https://www.youtube-nocookie.com/embed/1 width=5 allow=camera sandbox=allow-forms onload=x()>x</iframe>"), "<iframe src=\"https://www.youtube-nocookie.com/embed/1\" width=\"5\" sandbox=\"allow-scripts\"></iframe>")
+  assert_eq(left(set, "<iframe src=//WWW.youtube-nocookie.com/></iframe>"), "<iframe src=\"//WWW.youtube-nocookie.com/\" sandbox=\"allow-scripts\"></iframe>")
+  for wrong in ["http://www.youtube-nocookie.com/", "https://evil.example/", "/x", "javascript:x()", "https://a@www.youtube-nocookie.com/", "https://www.youtube-nocookie.com.evil.example/", "https://www.youtube-nocookie.com\\@evil.example/", "https:www.youtube-nocookie.com", " https://evil.example"] {
+    assert_eq(left(set, "a<iframe src=\"{wrong}\"></iframe>b"), "ab")
+  }
+  assert_eq(clean("a<iframe src=https://www.youtube-nocookie.com/></iframe>b"), "ab")
+}
+
+fn test_ids() {
+  let set = rules.Rules(rel: NO_REL, id_prefix: "u-", attributes: ["id", "aria-labelledby", "title"]).allow("img", ["usemap", "name"])
+  assert_eq(left(set, "<p id=a aria-labelledby='a  b' title=c>x</p><a href='#a'>y</a><a href='#'>z</a><a href='/#a'>w</a><img usemap='#m' name=cookie><td headers='a b'>"), "<p id=\"u-a\" aria-labelledby=\"u-a u-b\" title=\"c\">x</p><a href=\"#u-a\">y</a><a href=\"#\">z</a><a href=\"/#a\">w</a><img usemap=\"#u-m\" name=\"u-cookie\">")
+  let once = left(set, "<p id=a>x</p><a href='#a'>y</a>")
+  assert_eq(left(set, once), once)
+}
+
+fn test_comments_and_spaces() {
+  assert_eq(left(rules.Rules(comments: true), "a<!-- <b> --><!-->b<!--->c<!--d--!>e"), "a<!-- <b> --><!---->b<!---->c<!--d-->e")
+  assert_eq(left(rules.Rules(spaces: true), "a<form>b</form><form>c</form> <form>d</form><section>e</section>"), "a b c d<section>e</section>")
+}
+
+fn test_a_function_of_yours() {
+  let set = rules.Rules(rel: NO_REL, change: fn(element, attribute, value) {
+    if element == "img" and attribute == "src" {
+      return "https://images.example.com/?of=" + value
+    }
+    attribute == "width" ? none : value
+  })
+  assert_eq(left(set, "<img src=cid:7 width=5 alt=x><a href=/a>y</a>"), "<img src=\"https://images.example.com/?of=cid:7\" alt=\"x\"><a href=\"/a\">y</a>")
+  // What it gives is looked at too.
+  let bad = rules.Rules(change: fn(_element, _attribute, _value) => "javascript:x()")
+  assert_eq(left(bad, "<a href=/a hreflang=fr>y</a>"), "<a hreflang=\"javascript:x()\">y</a>")
+}
+
+fn test_as_a_page() {
+  var page = cleaner(plain()).page("<p onclick=x()>a <img src=1> <img src=2></p>")
+  page.set_attr(page.pick("img"), "loading", "lazy")
+  assert_eq(page.html(), "<p>a <img src=\"1\" loading=\"lazy\"> <img src=\"2\" loading=\"lazy\"></p>")
+}
+
+fn test_how_deep() {
+  assert_eq(left(rules.Rules(max_depth: 8), "<b>".repeat(100) + "x"), "<b>".repeat(7) + "<b></b>".repeat(93) + "x" + "</b>".repeat(7))
+}
+
+// ---------------------------------------------------------------- rules that can't be
+
+fn problem(set: rules.Rules) -> String {
+  let _made = checked_cleaner(set) catch e {
+    return e.message
+  }
+  "none"
+}
+
+fn test_rules_that_arent_safe() {
+  assert_eq(problem(rules.Rules()), "none")
+  assert(problem(rules.Rules().allow("script", [])).contains("<script> can't be allowed"))
+  assert(problem(rules.Rules().allow("svg", [])).contains("<svg> can't be allowed"))
+  assert(problem(rules.Rules().allow("iframe", [])).contains("allowed with `iframes: "))
+  assert(problem(rules.Rules().allow("tabel", [])).contains("HTML has no element `tabel`"))
+  assert(problem(rules.Rules().allow("path", [])).contains("HTML has no element `path`"))
+  assert(problem(rules.Rules().allow("P", [])).contains("isn't an element's name"))
+  assert(problem(rules.Rules().allow("a b", [])).contains("isn't an element's name"))
+  assert(problem(rules.Rules().allow("", [])).contains("isn't an element's name"))
+  assert(problem(rules.Rules().allow("p", ["onclick"])).contains("it's a script"))
+  assert(problem(rules.Rules().allow("p", ["style"])).contains("allowed by its properties"))
+  assert(problem(rules.Rules().allow("p", ["srcdoc"])).contains("isn't safe with any value"))
+  assert(problem(rules.Rules().allow("p", ["clas"])).contains("HTML has no attribute `clas`"))
+  assert(problem(rules.Rules().allow("p", ["CLASS"])).contains("isn't an attribute's name"))
+  assert(problem(rules.Rules(attributes: ["onclick"])).contains("it's a script"))
+  assert(problem(rules.Rules(attributes_from: ["on"])).contains("can't be how attributes' names start"))
+  assert(problem(rules.Rules(attributes_from: [""])).contains("can't be how attributes' names start"))
+  assert(problem(rules.Rules(elements_from: ["s"])).contains("can't be how elements' names start"))
+  assert(problem(rules.Rules(styles: ["color:"])).contains("isn't a CSS property"))
+  assert(problem(rules.Rules(values: {"p": ["x"]})).contains("should be an element, a space and an attribute"))
+  assert(problem(rules.Rules(values: {"form method": ["get"]})).contains("there is no rule that allows <form>"))
+  assert(problem(rules.Rules(given: {"a rel": "x"})).contains("a setting of its own"))
+  assert(problem(rules.Rules(schemes: ["javascript"])).contains("they can run a script"))
+  assert(problem(rules.Rules(schemes: ["Data"])).contains("`data_images: true`"))
+  assert(problem(rules.Rules(schemes: ["https:"])).contains("isn't the scheme"))
+  assert(problem(rules.Rules(image_schemes: ["a-very-long-scheme-name"])).contains("isn't the scheme"))
+  assert(problem(rules.Rules(base: "/x")).contains("can't be what addresses are relative to"))
+}
+
+fn test_names_that_go_on_oddly() {
+  let set = rules.Rules(elements_from: ["x-"], attributes_from: ["data-"])
+  assert_eq(left(set, "<x-a<img>b</x-a<img><x-a data-b=1 data-c<img=2 data-'=3>d</x-a>"), "b<x-a data-b=\"1\">d</x-a>")
+}
+
+fn test_a_prefix_and_a_base() {
+  // A picture for each size of screen: all of them or none.
+  let sizes = rules.Rules(base: "https://example.com/a/").allow("img", ["srcset"])
+  assert_eq(left(sizes, "<img srcset='b.png 1x, /c.png 2x'>"), "<img srcset=\"https://example.com/a/b.png 1x, https://example.com/c.png 2x\">")
+  assert_eq(left(sizes, "<img srcset='b.png 1x, javascript:x() 2x'>"), "<img>")
+
+  // An address isn't an id.
+  let set = rules.Rules(rel: NO_REL, id_prefix: "u-", base: "https://example.com/a/").allow("p", ["id"])
+  assert_eq(left(set, "<p id=x>y</p><img src=b.png>"), "<p id=\"u-x\">y</p><img src=\"https://example.com/a/b.png\">")
+}

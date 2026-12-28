@@ -27,7 +27,6 @@ import tree.page.{Page}
 // Where to look.
 enum Where {
   In               // in the node, not at the node itself
-  From             // the node too
   Only             // at the node alone
 }
 
@@ -80,7 +79,6 @@ fn choose(p: Page, all: Compiled, root: Int, place: Where, one: Bool, scope: Int
   var ask = List.filled(ASKED, 0)
   ask[ITSELF] = match place {
     In -> 0
-    From -> 1
     Only -> 2
   }
   ask[ONE] = one ? 1 : 0

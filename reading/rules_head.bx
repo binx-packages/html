@@ -4,7 +4,7 @@
   package: use `import html`. Plans are explained in plans.bx.
 */
 
-import reading.plans.{AFTER_BODY, AFTER_FRAMESET, AFTER_HEAD, AGAIN, AT_END, AT_FRAMES_END, BEFORE_HEAD, BEFORE_HTML, ENTER, FRAMES_OK, INITIAL, IN_BODY, IN_COLGROUP, IN_FRAGMENT, IN_FRAMESET, IN_HEAD, IN_NOSCRIPT, IN_ROW, IN_TABLE, IN_TBODY, IN_TEMPLATE, IS_END, IS_OVER, IS_START, LEAVE, MAKE, MARK, NOTHING, NOT_FRAMES, PUT, PUT_ALONE, READ_RAW, READ_SCRIPT, READ_TITLE, RESET, SCRIPTING, STOP, SWAP, TO_HTML, UNDER_HEAD, UNMARK, WRONG, arg, down_to, go}
+import reading.plans.{AFTER_BODY, AFTER_FRAMESET, AFTER_HEAD, AGAIN, AT_END, AT_FRAMES_END, BEFORE_HEAD, BEFORE_HTML, ENTER, FRAMES_OK, INITIAL, IN_BODY, IN_COLGROUP, IN_FRAGMENT, IN_FRAMESET, IN_HEAD, IN_NOSCRIPT, IN_ROW, IN_TABLE, IN_TBODY, IN_TEMPLATE, IS_END, IS_OVER, IS_START, LEAVE, MAKE, MARK, NOT_FRAMES, PUT, PUT_ALONE, READ_RAW, READ_SCRIPT, READ_TITLE, RESET, SCRIPTING, STOP, SWAP, TO_HTML, UNDER_HEAD, UNMARK, WRONG, arg, down_to, go}
 import names.known
 import reading.rules_body
 import reading.stack.{html_name, until}
@@ -198,9 +198,6 @@ fn in_template(kind: Int, tag: Int, st: Int, stack: List[Int], depth: Int, open:
   }
   if kind == IS_END {
     return tag == known.TEMPLATE ? template_end(stack, depth, open) : WRONG
-  }
-  if kind != IS_START {
-    return NOTHING
   }
   if for_head(tag) {
     return head_start(tag, st)

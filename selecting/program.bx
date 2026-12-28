@@ -32,10 +32,9 @@ let WHOLE = 128      // more than one way through the page: `:has`, `:contains`
 
 // ================================================================ a part
 
-let KIND = 0         // STAGE << 8 | kind << 4 | combinator
-let OTHER = 1        // the number of the part at the other end of that
-let FROM = 2         // where its tests start, in the program, and end
-let TO = 3
+// Four numbers: STAGE << 8 | kind << 4 | combinator; the number of the part at
+// the other end of that; where its tests start, in the program, and end.
+let OTHER = 1
 let PART = 4
 
 let STAGE_AT = 8

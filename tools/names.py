@@ -10,6 +10,7 @@ is the same, when it isn't given).
 """
 
 import json
+import re
 import sys
 from html.entities import html5
 from pathlib import Path
@@ -255,6 +256,10 @@ def known():
         "xml:lang", "srcset"]
     used = list(dict.fromkeys(used))
 
+    # Only the constants that the package speaks of.
+    source = "\n".join(p.read_text() for p in HERE.rglob("*.bx") if p.name != "known.bx")
+    spoken = set(re.findall(r"known\.([A-Z][A-Z0-9_]*)", source))
+
     out = [f"""/*
   names/known.bx: the names that HTML's rules speak of, each with a number, and
   what the rules say of each. Written by tools/names.py: change that, not this.
@@ -273,18 +278,22 @@ let KNOWN = {size}
         if c in seen:
             c = c + "_CAMEL"
         seen.add(c)
-        out.append(f"let {c} = {number[n]}")
+        if c in spoken:
+            out.append(f"let {c} = {number[n]}")
     out.append("\n// ================================================================ what each one is, as bits\n")
     for bit, (name, _, why) in enumerate(FLAGS):
-        out.append(f"// {why[0].upper() + why[1:]}.\nlet IS_{name} = {1 << bit}")
+        if f"IS_{name}" in spoken:
+            out.append(f"// {why[0].upper() + why[1:]}.\nlet IS_{name} = {1 << bit}")
     out.append(f"\nlet FLAGS = [\n{rows(flags)}\n]")
     out.append("\n// ================================================================ what its start tag does inside <body>\n")
     for i, name in enumerate(START_RULES):
-        out.append(f"let ON_{name} = {i}")
+        if f"ON_{name}" in spoken:
+            out.append(f"let ON_{name} = {i}")
     out.append(f"\nlet ON_START = [\n{rows(start)}\n]")
     out.append("\n// ================================================================ and its end tag\n")
     for i, name in enumerate(END_RULES):
-        out.append(f"let ON_{name} = {i}")
+        if f"ON_{name}" in spoken:
+            out.append(f"let ON_{name} = {i}")
     out.append(f"\nlet ON_END = [\n{rows(end)}\n]")
     out.append("\n// ================================================================ capitals and namespaces in SVG and MathML\n")
     out.append("// `foreignobject` is foreignObject inside <svg>.")

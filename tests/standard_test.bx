@@ -1,5 +1,6 @@
 // The standard's own tests: tools/standard.py says where they come from.
 
+import document.document
 import fs
 import json
 import names.known
@@ -106,4 +107,73 @@ fn test_trees() -> ! {
   }
   assert_eq(left, 14)
   tell(wrong, all, first.replace("\0", "NUL"))
+}
+
+// ---------------------------------------------------------------- pages at random
+
+fn few_lines(text: String) -> String {
+  var out = text
+  while out.contains("\n\n") {
+    out = out.replace("\n\n", "\n")
+  }
+  out
+}
+
+/*
+  tools/rust wrote these pages of random tags with what Rust's html5ever reads in
+  them.
+*/
+fn test_random_pages() -> ! {
+  var same = 0
+  var others: List[String] = []
+  for line in fs.read("tests/data/random.txt").trim().split("\n") {
+    let case: List[String] = json.decode(line)
+    let got = document.parse_with(case[0], document.Options(scripts: true)).html()
+    // The empty line at the start of a <pre> is written twice, or it would be
+    // lost: html5ever's writer loses it.
+    if few_lines(got) == few_lines(case[1]) {
+      same++
+    } else {
+      others.push(case[0])
+    }
+  }
+  assert_eq(same, 2999)
+
+  // `<thead>x<marquee><thead>` in a <template>: the second <thead> closes all
+  // that the first one has open, says the standard. html5ever leaves it out.
+  assert(others.join("\n").contains("<template><thead><marquee><thead><h2>"), others.join("\n"))
+}
+
+// What pages at random found that the standard's own tests don't have.
+fn test_what_random_pages_found() {
+  let cases = [
+    // A NUL before the line break: it isn't the first thing in the <pre>.
+    ["<pre>\0\nx", "<pre>\n\nx</pre>"],
+    // A <form> in a table in a template stays, since 2026: html5ever and parse5
+    // still leave it out.
+    ["<template><table><form><form></table></template>", "<template><table><form></form><form></form></table></template>"],
+    // Comments stay in the <svg> that the page's end tags don't close.
+    ["<svg></body><!--a--></html><!--b-->", "<svg><!--a--><!--b--></svg>"],
+    // An <annotation-xml> is only what it is in MathML.
+    ["<svg><annotation-xml encoding=text/html><b>x", "<svg><annotation-xml encoding=\"text/html\"></annotation-xml></svg><b>x</b>"],
+  ]
+  for case in cases {
+    let page = document.parse("<!DOCTYPE html><body>{case[0]}")
+    assert_eq((page.body() ?? page.whole()).html(), case[1])
+  }
+
+  // The <body> that a tag brings along can still make way for frames, whatever
+  // came before it.
+  assert_eq(
+    document.parse("<template></template><td><frameset>").html(),
+    "<html><head><template></template></head><frameset></frameset></html>",
+  )
+}
+
+fn test_what_random_pieces_found() {
+  let options = document.Options()
+  // The element around a piece is around it, and not open in it: this stopped
+  // the program.
+  assert_eq(document.fragment_in("</a><p>x", "a", options).html(), "<p>x</p>")
+  assert_eq(document.fragment_in("<a><option>x</a></a></a><option>y<a>", "a", options).html(), "<a><option>x</option></a><option>y<a></a></option>")
 }

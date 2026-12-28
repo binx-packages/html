@@ -8,7 +8,7 @@
 
 import crypto
 import names.known
-import reading.building.{AT_HEADS, AT_MORE, AT_NAMES, QUIRKINESS, build, more_of}
+import reading.building.{AT_HEADS, AT_MORE, AT_NAMES, MAX_BYTES, QUIRKINESS, build, more_of}
 import reading.scanning.{known_name, name_hash, own_hash}
 import tree.arena.{
   COUNT,
@@ -402,8 +402,15 @@ fn read(text: String, settings: List[Int]) -> Page {
     source = source.replace("\r\n", "\n").replace("\r", "\n")
   }
   var bytes = source.to_bytes()
-  if bytes.len() > MOST {
-    bytes = bytes.slice(0, MOST)
+  let asked = settings[MAX_BYTES]
+  let most = asked > 0 and asked < MOST ? asked : MOST
+  if bytes.len() > most {
+    // Not in the middle of a character.
+    var stop = most
+    while stop > 0 and bytes.byte(stop) & 192 == 128 {
+      stop -= 1
+    }
+    bytes = bytes.slice(0, stop)
   }
   var set = settings
   let key = crypto.random_bytes(8).int64_le(0)

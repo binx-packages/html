@@ -215,12 +215,20 @@ fn known_name(s: Bytes, from: Int, to: Int, hash: Int) -> Int {
   }
 }
 
-// A hash that nobody can guess, for the names that a page made up.
+// A hash that nobody can guess, for the names that a page made up. A NUL counts
+// as the U+FFFD that it becomes.
 fn own_hash(s: Bytes, from: Int, to: Int, seed: Int) -> Int {
   var h = seed
   for i in from..to {
-    h = (h ^ lower(s.byte(i))) *% -7046029254386353131
+    let b = lower(s.byte(i))
+    h = (h ^ (b == 0 ? 239 : b)) *% -7046029254386353131
     h = h ^ (h >> 29)
+    if b == 0 {
+      h = (h ^ 191) *% -7046029254386353131
+      h = h ^ (h >> 29)
+      h = (h ^ 189) *% -7046029254386353131
+      h = h ^ (h >> 29)
+    }
   }
   h
 }
@@ -459,19 +467,13 @@ fn target_end(s: Bytes, from: Int) -> Int {
 
 // ================================================================ doctypes
 
-// The parts of a doctype, for `doctype_part`.
-let NAME_FROM = 0
-let NAME_TO = 1
-let PUBLIC_FROM = 2
-let PUBLIC_TO = 3
-let SYSTEM_FROM = 4
-let SYSTEM_TO = 5
-let QUIRKY = 6       // 1 when it's broken: the page is read as in 1998
-let AFTER = 7
-
 /*
   One part of the doctype whose text starts at `from`, after `<!doctype`; -1
   for one that isn't there. It's read again for each part: a page has one.
+
+  0 and 1 are where its name starts and ends, 2 and 3 its public address, 4 and
+  5 its system address. 6 is 1 when it's broken: the page is read as in 1998. 7
+  is where the page goes on.
 */
 fn doctype_part(s: Bytes, from: Int, part: Int) -> Int {
   let n = s.len()

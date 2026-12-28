@@ -11,7 +11,8 @@ import selecting.choose
 import selecting.parse.{Compiled}
 import tree.arena
 import tree.page.{Page}
-import tree.walking.{along, among, beside, is_in, unique}
+import tree.spreading.{along_all, beside_all, beside_each, children_of, holding_one, nearest_all, parent_of_each, within_all}
+import tree.walking.{among, unique}
 
 type Selection implements Nodes {
   inside: Page
@@ -87,16 +88,17 @@ type Selection implements Nodes {
     none
   }
 
+  // Is it one of them, or in one?
   fn contains(self, node: Node) -> Bool {
     if node.key() != self.inside.key {
       return false
     }
-    for id in self.found {
-      if is_in(self.inside.nodes, node.id, id) {
+    for up in node.parents() {
+      if self.found.contains(up.id) {
         return true
       }
     }
-    false
+    self.found.contains(node.id)
   }
 
   // ================================================================ fewer
@@ -122,7 +124,16 @@ type Selection implements Nodes {
   }
 
   private fn only(self, others: List[Int], wanted: Bool) -> Selection {
-    let marks = among(self.found, others)
+    self.marked(among(self.found, others), wanted)
+  }
+
+  // All that a selector picks in the page.
+  private fn everywhere(self, all: Compiled) -> List[Int] {
+    choose.choose(self.inside, all, 0, choose.In, false, 0)
+  }
+
+  // Those with a 1 at their place, or those without.
+  private fn marked(self, marks: List[Int], wanted: Bool) -> Selection {
     var out: List[Int] = []
     for i in 0..marks.len() {
       if (marks[i] == 1) == wanted {
@@ -147,7 +158,10 @@ type Selection implements Nodes {
   @code(css)
   fn having(self, css: String) -> Selection {
     let all = sure(css)
-    self.filter_with(fn(node) => choose.choose(self.inside, all, node.id, choose.In, true, node.id).len() > 0)
+    if all.scoped {
+      return self.filter_with(fn(node) => choose.choose(self.inside, all, node.id, choose.In, true, node.id).len() > 0)
+    }
+    self.marked(holding_one(self.inside.nodes, self.found, self.everywhere(all)), true)
   }
 
   // Those that are in the other selection too, and those that aren't.
@@ -167,7 +181,9 @@ type Selection implements Nodes {
     for id in self.same_page(other) {
       out.push(id)
     }
-    self.with(unique(out))
+    // A page after a change has all the nodes that it had before, and more.
+    let later = other.home()
+    Selection(later.nodes.len() > self.inside.nodes.len() ? later : self.inside, unique(out))
   }
 
   // The same nodes in the order that the page has them.
@@ -184,120 +200,80 @@ type Selection implements Nodes {
   }
 
   fn found_in(self, all: Compiled) -> Selection {
-    self.each(fn(id) => choose.choose(self.inside, all, id, choose.In, false, id))
-  }
-
-  private fn each(self, step: fn(Int) -> List[Int]) -> Selection {
-    if self.found.len() == 1 {
-      return self.with(step(self.found[0]))
-    }
-    var out: List[Int] = []
-    for id in self.found {
-      for other in step(id) {
-        out.push(other)
+    if self.found.len() == 1 or all.scoped {
+      var out: List[Int] = []
+      for id in self.found {
+        for other in choose.choose(self.inside, all, id, choose.In, false, id) {
+          out.push(other)
+        }
       }
+      return self.with(self.found.len() == 1 ? out : unique(out))
     }
-    self.with(unique(out))
-  }
-
-  // `link`'s nearest element, or all of them.
-  private fn go(self, link: Int, all: Bool) -> Selection {
-    let n = self.inside.nodes
-    self.each(fn(id) {
-      if all {
-        return along(n, n[id + link], link, false)
-      }
-      let other = beside(n, id, link)
-      other == 0 ? [] : [other]
-    })
+    self.with(within_all(self.inside.nodes, self.found, self.everywhere(all)))
   }
 
   // The elements right in them.
   fn children(self) -> Selection {
-    let n = self.inside.nodes
-    self.each(fn(id) => along(n, n[id + arena.FIRST], arena.NEXT, false))
+    self.with(children_of(self.inside.nodes, self.found, false))
   }
 
   // The same with texts and comments.
   fn contents(self) -> Selection {
-    let n = self.inside.nodes
-    self.each(fn(id) => along(n, n[id + arena.FIRST], arena.NEXT, true))
+    self.with(children_of(self.inside.nodes, self.found, true))
   }
 
   fn parent(self) -> Selection {
-    let n = self.inside.nodes
-    self.each(fn(id) => n[id + arena.PARENT] == 0 ? [] : [n[id + arena.PARENT]])
+    self.with(parent_of_each(self.inside.nodes, self.found))
   }
 
   // Everything they're in, from the nearest one out.
   fn parents(self) -> Selection {
-    self.go(arena.PARENT, true)
+    self.with(along_all(self.inside.nodes, self.found, arena.PARENT, []))
   }
 
   fn next(self) -> Selection {
-    self.go(arena.NEXT, false)
+    self.with(beside_each(self.inside.nodes, self.found, arena.NEXT))
   }
 
   fn next_all(self) -> Selection {
-    self.go(arena.NEXT, true)
+    self.with(along_all(self.inside.nodes, self.found, arena.NEXT, []))
   }
 
   fn prev(self) -> Selection {
-    self.go(arena.PREV, false)
+    self.with(beside_each(self.inside.nodes, self.found, arena.PREV))
   }
 
   // From the nearest one back.
   fn prev_all(self) -> Selection {
-    self.go(arena.PREV, true)
+    self.with(along_all(self.inside.nodes, self.found, arena.PREV, []))
   }
 
   // The other elements in the same parent.
   fn siblings(self) -> Selection {
-    let n = self.inside.nodes
-    self.each(fn(id) => but(along(n, first_beside(n, id), arena.NEXT, false), id))
+    self.with(beside_all(self.inside.nodes, self.found))
   }
 
   // For each, the nearest that a selector picks: itself, or what it's in.
   @code(css)
   fn closest(self, css: String) -> Selection {
-    let all = sure(css)
-    self.each(fn(id) {
-      match Node(self.inside, id).nearest(all) {
-        some(node) -> [node.id]
-        none -> []
-      }
-    })
+    self.with(nearest_all(self.inside.nodes, self.found, self.everywhere(sure(css))))
   }
 
   // ---- up to one that a selector picks, without it
 
   @code(css)
   fn parents_until(self, css: String) -> Selection {
-    self.until(sure(css), arena.PARENT)
+    self.with(along_all(self.inside.nodes, self.found, arena.PARENT, self.everywhere(sure(css))))
   }
 
   @code(css)
   fn next_until(self, css: String) -> Selection {
-    self.until(sure(css), arena.NEXT)
+    self.with(along_all(self.inside.nodes, self.found, arena.NEXT, self.everywhere(sure(css))))
   }
 
   @code(css)
   fn prev_until(self, css: String) -> Selection {
-    self.until(sure(css), arena.PREV)
-  }
-
-  private fn until(self, all: Compiled, link: Int) -> Selection {
-    let n = self.inside.nodes
-    self.each(fn(id) {
-      var out: List[Int] = []
-      for other in along(n, n[id + link], link, false) {
-        if Node(self.inside, other).fits(all) {
-          break
-        }
-        out.push(other)
-      }
-      out
-    })
+    self.with(along_all(self.inside.nodes, self.found, arena.PREV, self.everywhere(sure(css))))
   }
 
   // ================================================================ what they say
@@ -376,23 +352,4 @@ type Selection implements Nodes {
     }
     out.join("")
   }
-}
-
-private fn but(ids: List[Int], one: Int) -> List[Int] {
-  var out: List[Int] = []
-  for id in ids {
-    if id != one {
-      out.push(id)
-    }
-  }
-  out
-}
-
-private fn first_beside(n: List[Int], node: Int) -> Int {
-  let parent = n[node + arena.PARENT]
-  var first = parent == 0 ? node : n[parent + arena.FIRST]
-  while n[first + arena.PREV] != 0 {
-    first = n[first + arena.PREV]
-  }
-  first
 }

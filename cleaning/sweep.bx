@@ -364,14 +364,14 @@ fn sweep(
     // ============================================================ a new node
 
     if made != 0 {
-      // No space at the start, nor beside another.
+      // No space at the start, nor beside another, nor before a new line.
       let before = out[into + LAST]
       let spaced = blank and before != 0 and not ends_blank(s, more, out, before) and (kind != TEXT or not is_blank(
         s,
         more,
         n[node + DATA],
         0,
-      ))
+      )) and not (made == ELEMENT and is_line(what >> NAME_AT))
       blank = false
       for turn in (spaced ? 0 : 1)..2 {
         let new = out.len()

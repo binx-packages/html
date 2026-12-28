@@ -65,8 +65,9 @@ fn test_the_same_as_ammonia() -> ! {
     let got = made.clean(case[0])
     if got == case[1].replace("<a rel=\"noopener noreferrer\">", "<a>") {
       same++
-    } else if case[1].contains("script:") and not got.contains("script:") {
-      // `&nbsp;javascript:x()`: no browser of today runs it. We take it out.
+    } else if case[1].replace("​", "").replace("�", "").contains("script:") and not got.contains("script") {
+      // `&nbsp;javascript:x()`, or with a letter inside that doesn't show: no
+      // browser of today runs it. We take it out.
       stricter++
     } else {
       other++
@@ -76,7 +77,7 @@ fn test_the_same_as_ammonia() -> ! {
     }
   }
   assert(other == 0, first)
-  assert_eq([same, stricter, apart], [2312, 28, 600])
+  assert_eq([same, stricter, apart], [2297, 23, 620])
 }
 
 // ---------------------------------------------------------------- nothing gets through

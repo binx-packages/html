@@ -1,0 +1,219 @@
+/*
+  tests/selection_test.bx: selections, selectors, and what CSS says that no
+  other library's answers cover (tests/goquery_test.bx has those).
+*/
+
+import html
+
+let CARDS = """
+  <section id="s1"><div class="card a">one</div><div class="card b">two <i>i</i></div>
+  <div class="card c">three</div></section><section id="s2"><p>four</p></section>
+  """
+
+fn test_which_ones() {
+  let page = html.fragment(CARDS)
+  let cards = page.pick(".card")
+  assert_eq(cards.len(), 3)
+  assert(not cards.is_empty())
+  assert(page.pick("table").is_empty())
+  assert_eq((cards.at(1) ?? page.whole()).text(), "two i")
+  assert_eq((cards.at(-1) ?? page.whole()).text(), "three")
+  match cards.at(3) {
+    some(_one) -> panic("there are three")
+    none -> {}
+  }
+  assert_eq(cards.slice(1, 3).text(), "two ithree")
+  assert_eq(cards.index_of(cards.nodes()[2]) ?? -1, 2)
+  assert_eq(cards.index_of(page.whole()) ?? -1, -1)
+  assert_eq(cards.index_of(html.fragment(CARDS).pick(".card").nodes()[0]) ?? -1, -1)
+  assert(cards.contains(page.pick("i").nodes()[0]))
+  assert(not cards.contains(page.pick("p").nodes()[0]))
+  assert(not cards.contains(html.fragment(CARDS).pick("i").nodes()[0]))
+}
+
+fn test_what_they_say() {
+  let page = html.fragment(CARDS)
+  let cards = page.pick(".card")
+  assert_eq(cards.texts().join("|"), "one|two i|three")
+  assert_eq(cards.attr("class") ?? "", "card a")
+  assert_eq(page.pick("table").attr("class") ?? "none", "none")
+  assert_eq(page.pick("div, p").attrs("class").join("|"), "card a|card b|card c")
+  assert(cards.has_class("b"))
+  assert(not cards.has_class("d"))
+  assert(cards.matches("#s1 .b"))
+  assert(not cards.matches("p"))
+  assert_eq(cards.html(), "one")
+  assert_eq(page.pick("table").html(), "")
+  assert_eq(page.pick(".b, p").outer_html(), "<div class=\"card b\">two <i>i</i></div><p>four</p>")
+  assert_eq(page.pick("p").nodes()[0].readable(), "<p>four</p>")
+}
+
+fn test_from_some_to_others() {
+  let page = html.fragment(CARDS)
+  let cards = page.pick(".card")
+  assert_eq(cards.contents().len(), 4)
+  assert_eq(cards.except(page.pick(".b")).text(), "onethree")
+  assert_eq(cards.filter_with(fn(node) => node.text().len() > 3).text(), "two ithree")
+  let turned = page.pick("p").and(cards).and(cards)
+  assert_eq(turned.text(), "fourone" + "two ithree")
+  assert_eq(turned.in_order().text(), "one" + "two ithreefour")
+}
+
+fn test_a_selector_from_outside() -> ! {
+  let page = html.fragment(CARDS)
+  let some = html.selector(".card:not(.a), p")
+  assert_eq(some.css, ".card:not(.a), p")
+  let whole = page.whole()
+  assert_eq((some.find(whole) ?? whole).text(), "two i")
+  assert_eq(some.find_all(whole).len(), 3)
+  assert_eq(some.pick(page.pick("#s2").nodes()[0]).text(), "four")
+  assert(some.matches(page.pick("p").nodes()[0]))
+  assert(not some.matches(page.pick(".a").nodes()[0]))
+  assert_eq((some.closest(page.pick("i").nodes()[0]) ?? whole).text(), "two i")
+  assert_eq(some.filter(page.pick("div")).len(), 2)
+  assert_eq(some.without(page.pick("div")).len(), 1)
+}
+
+fn test_which_one_is_stronger() -> ! {
+  let weights = html.selector("a, #x .y[z] p:hover, :is(#a, .b.c) *, :where(#a), :not(p, .x), :has(> #a), :nth-child(2n)").weights()
+  var out: List[String] = []
+  for w in weights {
+    out.push("{w.ids}{w.classes}{w.names}")
+  }
+  assert_eq(out.join(" "), "001 131 100 000 010 100 010")
+}
+
+// ---------------------------------------------------------------- the rest of CSS
+
+fn found(page: String, css: String) -> String! {
+  let read = html.fragment(page)
+  var out: List[String] = []
+  for node in html.selector(css).find_all(read.whole()) {
+    out.push(node.id_attr())
+  }
+  out.join(" ")
+}
+
+fn test_languages() -> ! {
+  let page = "<div id=1 lang=fr><p id=2>x<p id=3 lang=en-CA>y</div><p id=4 lang=''>z<p id=5 lang=FR-ca>z"
+  assert_eq(found(page, ":lang(fr)"), "1 2 5")
+  assert_eq(found(page, ":lang(en, 'fr-ca')"), "3 5")
+  assert_eq(found(page, "p:not(:lang(fr))"), "3 4")
+}
+
+fn test_what_is_at_rest() -> ! {
+  let page = "<a id=1 href=/>x</a><a id=2>y</a><area id=3 href=/><link id=4 href=/>"
+  assert_eq(found(page, ":link"), "1 3")
+  assert_eq(found(page, ":any-link"), "1 3")
+  assert_eq(found(page, "a:hover, a:visited, a:target, a:focus-within"), "")
+}
+
+fn test_forms() -> ! {
+  let page = """
+    <fieldset id=0 disabled><legend id=l><input id=1></legend><p></p><legend><input id=2></legend><input id=3><fieldset id=f><button id=4></button></fieldset></fieldset>
+    <select id=5><optgroup id=6 disabled><option id=7>x</optgroup><option id=8 selected>y</select>
+    <input id=9 type=CheckBox checked><input id=10 type=radio checked><input id=11 checked><input id=12 disabled><textarea id=13></textarea><p id=14 disabled></p><input id=15 type=password checked>
+    """
+  assert_eq(found(page, ":disabled"), "0 2 3 f 4 6 7 12")
+  assert_eq(found(page, ":enabled"), "1 5 8 9 10 11 13 15")
+  assert_eq(found(page, ":checked"), "8 9 10")
+  assert_eq(found(page, ":input"), "1 2 3 4 5 9 10 11 12 13 15")
+}
+
+fn test_text_in_parts() -> ! {
+  let page = "<p id=1>pou<!-- -->tine</p><p id=2>pou<b>tine</b></p><p id=3>pou<!-- -->let</p><p id=4></p>"
+  assert_eq(found(page, "p:contains(poutine)"), "1 2")
+  assert_eq(found(page, "p:contains('')"), "1 2 3 4")
+  assert_eq(found(page, "p:containsOwn(poutine)"), "1")
+  assert_eq(found(page, "p:containsOwn('')"), "1 2 3 4")
+  assert_eq(html.fragment(page).pick("p").having(":scope > b").len(), 1)
+}
+
+fn test_names_and_values() -> ! {
+  let page = "<svg id=1 viewBox=x><linearGradient id=2 /></svg><p id=3 title='A b' class='Big a\nb'>x</p><p id='a.b' title=\"q'\">y</p>"
+  assert_eq(found(page, "[viewBox], linearGradient"), "1 2")
+  assert_eq(found(page, "lineargradient"), "")
+  assert_eq(found(page, "[title='a B' i]"), "3")
+  assert_eq(found(page, "[title='a B' s]"), "")
+  assert_eq(found(page, "[title=\"q'\"], .a.b"), "3 a.b")
+  assert_eq(found(page, "#a\\.b, #\\33 "), "3 a.b")
+  assert_eq(found(page, "[title|=q], [title*=''], [title~=''], [title^=''], [title$='']"), "")
+  assert_eq(found(page, ".big"), "")
+  assert_eq(found(page, "[title=\"\\41\\\n b\"]"), "3")
+  assert_eq(found(page, "/* c */ p /* d */ [title] , /**/ svg/*"), "1")
+  assert_eq(found(page, "P#\\0033"), "3")
+  assert_eq(found(page, "[title!=x]"), "1 2 3 a.b")
+  assert_eq(found("<p id=1>\\", "[id='\\1f600 '], [id='\\d800'], [id='\\é']"), "")
+}
+
+fn test_classes_in_an_old_page() -> ! {
+  // Browsers don't look at capitals in a page without a doctype.
+  assert_eq(html.parse("<p class=Big id=Top>x").pick(".bIG#tOP").len(), 1)
+  assert_eq(html.parse("<!DOCTYPE html><p class=Big id=Top>x").pick(".big, #top").len(), 0)
+}
+
+fn test_words_in_a_selector() -> ! {
+  let page = html.fragment("<p id='1a'>x<p id='-'>y<p id='-2 b'>z<p id='é_\"'>w<p id='--x'>v<p id='a&#127;b'>u")
+  for node in page.find_all("p") {
+    let made = html.selector("#{html.name(node.id_attr())}")
+    assert_eq(made.pick(page.whole()).text(), node.text())
+    let other = html.selector("[id={html.quoted(node.id_attr())}]")
+    assert_eq(other.pick(page.whole()).text(), node.text())
+  }
+  assert_eq(html.name("a\0b"), "a�b")
+  assert_eq(html.quoted("a\"\\\n"), "\"a\\\"\\\\\\a \"")
+}
+
+fn test_a_long_list_of_selectors() -> ! {
+  // More parts than one program holds.
+  var css: List[String] = []
+  var page: List[String] = []
+  for i in 0..200 {
+    css.push("section .c{i} > b:not(.x, .y)")
+    page.push("<p class=c{i}><b id={i}>x</b><b class=x>y</b></p>")
+  }
+  let read = html.fragment("<section>{ours(page.join(""))}</section>")
+  assert_eq(html.selector(css.join(", ")).pick(read.whole()).len(), 200)
+  assert_eq(html.selector(css.join(", ")).weights().len(), 200)
+}
+
+@trusted(html)
+fn ours(text: String) -> String {
+  text
+}
+
+// ---------------------------------------------------------------- wrong ones
+
+fn problem(css: String) -> String {
+  let _made = html.selector(css) catch e {
+    return e.message
+  }
+  "none"
+}
+
+fn test_wrong_selectors_say_where() {
+  assert_eq(problem(""), "the selector `` is wrong at byte 1: an element's name, `*`, `.`, `#`, `[` or `:` was expected")
+  assert_eq(problem("a >"), "the selector `a >` is wrong at byte 4: an element's name, `*`, `.`, `#`, `[` or `:` was expected")
+  assert_eq(problem("a b)"), "the selector `a b)` is wrong at byte 4: a combinator, a `,` or the end was expected")
+  assert_eq(problem("p..a"), "the selector `p..a` is wrong at byte 3: a class was expected")
+  assert_eq(problem("p# a"), "the selector `p# a` is wrong at byte 3: an id was expected")
+  assert_eq(problem("[a"), "the selector `[a` is wrong at byte 3: `]`, `=`, `~=`, `|=`, `^=`, `$=`, `*=` or `!=` was expected")
+  assert_eq(problem("[a?=b]"), "the selector `[a?=b]` is wrong at byte 3: `]`, `=`, `~=`, `|=`, `^=`, `$=`, `*=` or `!=` was expected")
+  assert_eq(problem("[a=]"), "the selector `[a=]` is wrong at byte 4: a name or a text in quotes was expected")
+  assert_eq(problem("[a='b"), "the selector `[a='b` is wrong at byte 6: the text isn't closed")
+  assert_eq(problem("[a=b x]"), "the selector `[a=b x]` is wrong at byte 6: `]` was expected")
+  assert_eq(problem("p::before"), "the selector `p::before` is wrong at byte 3: `::` names what a browser draws, which isn't in the page")
+  assert_eq(problem(":foo"), "the selector `:foo` is wrong at byte 5: `:foo` isn't one that html knows")
+  assert_eq(problem(":foo(a)"), "the selector `:foo(a)` is wrong at byte 6: `:foo(...)` isn't one that html knows")
+  assert_eq(problem(":nth-child(x)"), "the selector `:nth-child(x)` is wrong at byte 12: a number, `2n+1`, `odd` or `even` was expected")
+  assert_eq(problem(":nth-child(2n + )"), "the selector `:nth-child(2n + )` is wrong at byte 17: a number, `2n+1`, `odd` or `even` was expected")
+  assert_eq(problem(":nth-child(2n 1)"), "the selector `:nth-child(2n 1)` is wrong at byte 15: `)` was expected")
+  assert_eq(problem(":not(a"), "the selector `:not(a` is wrong at byte 7: `,` or `)` was expected")
+  assert_eq(problem(":has(a"), "the selector `:has(a` is wrong at byte 7: `,` or `)` was expected")
+  assert_eq(problem(":lang(fr"), "the selector `:lang(fr` is wrong at byte 9: `,` or `)` was expected")
+  assert_eq(problem("svg|a"), "the selector `svg|a` is wrong at byte 4: a name with `|`, for a namespace, isn't one that html knows")
+  assert_eq(problem("a\\"), "the selector `a\\` is wrong at byte 3: a letter was expected after `\\`")
+  assert(problem("a b c d e f g h i j k l m n o p q r s t u v w x y z a b c d e f").contains("more than 30 parts"))
+  assert(problem("{":not(".repeat(20)}a").contains("more than 16 deep"))
+  assert(problem("a,".repeat(6000)).contains("more than 10000 aren't read"))
+}

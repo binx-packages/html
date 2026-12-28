@@ -1,0 +1,444 @@
+/*
+  tests/document_test.bx: a page read, looked through and changed, through the
+  package's door.
+*/
+
+import html
+import process
+import reading.scanning
+
+let MENU = """
+  <!DOCTYPE html>
+  <html lang="fr">
+  <head><title> Chez
+    Rémi </title></head>
+  <body class="page">
+    <!-- the menu -->
+    <h1 id="top">Menu du <b>jour</b></h1>
+    <ul id="plates" class="list big">
+      <li data-price="14">Poutine</li>
+      <li class="hot" data-price="9">Soupe aux <i>pois</i></li>
+      <li data-price="6">Tarte<br>au sucre</li>
+    </ul>
+    <svg viewBox="0 0 1 1"><path d="M0 0"/></svg>
+    <math><mi>x</mi></math>
+    <p>Fin</p>
+  </body>
+  </html>
+  """
+
+fn names(nodes: List[html.Node]) -> String {
+  var out: List[String] = []
+  for node in nodes {
+    out.push(node.name())
+  }
+  out.join(" ")
+}
+
+fn test_parts_of_a_page() {
+  let page = html.parse(MENU)
+  assert_eq(page.title(), "Chez Rémi")
+  assert(page.mode() == html.Standard)
+  assert_eq(names(page.whole().children()), "html")
+  assert_eq(page.pick("html").attr("lang") ?? "", "fr")
+  match page.root() {
+    some(root) -> assert_eq(root.name(), "html")
+    none -> panic("no root")
+  }
+  match page.head() {
+    some(head) -> assert_eq(names(head.children()), "title")
+    none -> panic("no head")
+  }
+  match page.body() {
+    some(body) -> assert_eq(names(body.children()), "h1 ul svg math p")
+    none -> panic("no body")
+  }
+  assert_eq(html.fragment("<p>x").title(), "")
+  match html.fragment("<p>x").body() {
+    some(_body) -> panic("a piece has no body")
+    none -> {}
+  }
+  assert(page.text().contains("Soupe aux pois"))
+  assert_eq(page.lines().join("|"), "Menu du jour|Poutine|Soupe aux pois|Tarte|au sucre|x|Fin")
+  assert(page.words().starts_with("Menu du jour Poutine"))
+}
+
+fn test_how_a_browser_draws_it() {
+  let old = "<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.01 Transitional//EN\""
+  assert(html.parse(old + ">").mode() == html.Old)
+  assert(html.parse(old + " \"http://www.w3.org/TR/html4/loose.dtd\">").mode() == html.Almost)
+  assert(html.parse("<p>x").mode() == html.Old)
+  assert(html.parse("<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Transitional//EN\" \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd\"><p>x").mode() == html.Almost)
+  assert(html.parse("<!DOCTYPE html><p>x").mode() == html.Standard)
+}
+
+fn first(page: html.Document, id: Int) -> html.Node {
+  page.pick("*").nodes()[id]
+}
+
+fn test_a_node() {
+  let page = html.parse(MENU)
+  let list = page.pick("ul").nodes()[0]
+  assert(list.kind() == html.Element)
+  assert(list.is_element())
+  assert_eq(list.id_attr(), "plates")
+  assert_eq(page.pick("p").nodes()[0].id_attr(), "")
+  assert_eq(list.classes().join(","), "list,big")
+  assert(list.has_class("big"))
+  assert(not list.has_class("bi"))
+  assert(list.has_attr("ID"))
+  assert(not list.has_attr("nothing"))
+  assert(not list.has_attr("Nothing"))
+  assert_eq(list.attrs().len(), 2)
+  assert_eq(list.attrs()[1].name + "=" + list.attrs()[1].value, "class=list big")
+  assert_eq(list.line() ?? 0, 8)
+  assert_eq(page.whole().line() ?? -1, -1)
+
+  // ---- drawings and formulas
+  let svg = page.pick("svg").nodes()[0]
+  assert(svg.space() == html.Svg)
+  assert(page.pick("mi").nodes()[0].space() == html.MathMl)
+  assert(list.space() == html.Html)
+  assert_eq(svg.attr("viewBox") ?? "", "0 0 1 1")
+  assert_eq(svg.attr("viewbox") ?? "none", "none")
+
+  // ---- its text
+  let soup = page.pick(".hot").nodes()[0]
+  assert_eq(soup.text(), "Soupe aux pois")
+  assert_eq(soup.own_text(), "Soupe aux ")
+  assert_eq(soup.texts().join("|"), "Soupe aux |pois")
+  assert_eq(page.pick("p").nodes()[0].text(), "Fin")
+  assert_eq(page.pick("br").nodes()[0].text(), "")
+  assert_eq(page.pick("li:last-child").nodes()[0].words(), "Tarte au sucre")
+}
+
+fn test_what_isnt_an_element() {
+  let page = html.parse("<!DOCTYPE html PUBLIC \"a\" \"b\"><!-- c --><?php echo 1?><p>x</p>")
+  let all = page.whole().contents()
+  assert(all[0].kind() == html.Doctype)
+  assert_eq(all[0].name() + all[0].text(), "html")
+  assert(all[1].kind() == html.Comment)
+  assert_eq(all[1].name() + all[1].text(), " c ")
+  assert(all[2].kind() == html.Instruction)
+  assert_eq(all[2].name() + "|" + all[2].text(), "php|echo 1")
+  assert(page.whole().kind() == html.Whole)
+  assert_eq(all[0].line() ?? 0, 0)
+  assert_eq(all[1].line() ?? 0, 1)
+  assert_eq(all[1].attrs().len(), 0)
+  assert_eq(all[1].attr("x") ?? "none", "none")
+  let words = page.pick("p").nodes()[0].contents()[0]
+  assert(words.kind() == html.Text)
+  assert_eq(words.text(), "x")
+  assert(not words.matches("*"))
+  assert_eq(page.html(), "<!DOCTYPE html PUBLIC \"a\" \"b\"><!-- c --><?php echo 1?><html><head></head><body><p>x</p></body></html>")
+  assert_eq(html.parse("<!DOCTYPE html SYSTEM 'a\"b'>").html(), "<!DOCTYPE html SYSTEM 'a\"b'><html><head></head><body></body></html>")
+}
+
+fn test_around_a_node() {
+  let page = html.parse(MENU)
+  let soup = page.pick(".hot").nodes()[0]
+  assert_eq(names(soup.parents()), "ul body html")
+  assert_eq(soup.pick("i").nodes()[0].parents().len(), 4)
+  match soup.parent() {
+    some(up) -> assert_eq(up.id_attr(), "plates")
+    none -> panic("no parent")
+  }
+  match page.whole().parent() {
+    some(_up) -> panic("the page is in something")
+    none -> {}
+  }
+  match page.pick("html").nodes()[0].parent() {
+    some(up) -> assert(up.kind() == html.Whole)
+    none -> panic("the page is around <html>")
+  }
+  assert_eq((soup.next() ?? soup).text(), "Tarteau sucre")
+  assert_eq((soup.prev() ?? soup).text(), "Poutine")
+  match (soup.prev() ?? soup).prev() {
+    some(_one) -> panic("there's one before the first")
+    none -> {}
+  }
+  assert_eq(soup.contents().len(), 2)
+  assert_eq(names(page.pick("ul").nodes()[0].descendants()), "li li i li br")
+  assert(page.whole().contains(soup))
+  assert(soup.contains(soup))
+  assert(not soup.contains(page.pick("p").nodes()[0]))
+  assert(not soup.contains(html.parse(MENU).pick("i").nodes()[0]))
+  assert_eq((soup.closest("ul") ?? soup).id_attr(), "plates")
+  assert_eq((soup.closest("li") ?? soup).id, soup.id)
+  match soup.closest("table") {
+    some(_one) -> panic("no table there")
+    none -> {}
+  }
+}
+
+fn test_searching_from_a_node() {
+  let page = html.parse(MENU)
+  let list = page.pick("ul").nodes()[0]
+  assert_eq((list.find("li") ?? list).text(), "Poutine")
+  assert_eq(list.find_all(":scope > li").len(), 3)
+  assert_eq(list.find_all("body li").len(), 3)
+  assert_eq(list.find_all("ul").len(), 0)
+  assert_eq(list.pick("i").text(), "pois")
+  match page.find("table") {
+    some(_one) -> panic("no table there")
+    none -> {}
+  }
+  assert_eq(page.find_all("li").len(), 3)
+  assert_eq((page.find("li") ?? list).text(), "Poutine")
+  assert(list.matches("ul.big"))
+  assert(not list.matches("ol"))
+}
+
+// ---------------------------------------------------------------- changes
+
+fn test_changes_leave_what_was_found() {
+  var page = html.parse("<p class='a b'>one</p>")
+  let before = page.pick("p")
+  page.set_text(before, "1 < 2")
+  assert_eq(before.text(), "one")
+  assert_eq(page.pick("p").text(), "1 < 2")
+  page.set_text(page.pick("p").nodes()[0].contents()[0], "R&B")
+  assert_eq(page.html(), "<html><head></head><body><p class=\"a b\">R&amp;B</p></body></html>")
+}
+
+fn test_classes_and_attributes() {
+  var page = html.fragment("<p class='a b'>x</p><p>y</p><svg></svg>")
+  page.toggle_class(page.pick("p"), "b c")
+  assert_eq(page.pick("p").attrs("class").join("|"), "a c|b c")
+  page.add_class(page.pick("p"), "a a")
+  page.remove_class(page.pick("p"), "a b c")
+  assert_eq(page.pick("p[class]").len(), 0)
+  page.remove_class(page.pick("p"), "a")
+  page.set_attr(page.pick("p, svg"), "viewBox", "1")
+  assert_eq(page.html(), "<p viewbox=\"1\">x</p><p viewbox=\"1\">y</p><svg viewBox=\"1\"></svg>")
+  page.remove_attr(page.pick("*"), "viewBox")
+  page.set_attr(page.pick("p:first-child"), "My-Own", "2")
+  page.set_attr(page.pick("p:first-child"), "my-own", "3")
+  page.set_attr(page.pick("p:first-child"), "x", "4")
+  page.remove_attr(page.pick("p"), "my-own")
+  page.set_attr(page.whole(), "x", "nothing happens")
+  page.remove_attr(page.whole(), "x")
+  page.add_class(page.whole(), "x")
+  assert_eq(page.html(), "<p x=\"4\">x</p><p>y</p><svg></svg>")
+}
+
+fn test_two_elements_with_the_attributes_of_one() {
+  // The second <b> is the first one opened again: a change of one is of one.
+  var page = html.fragment("<p><b id=1 class=x>a<p>b")
+  page.set_attr(page.pick("b").nodes()[1], "id", "2")
+  page.remove_attr(page.pick("b").nodes()[0], "class")
+  assert_eq(page.html(), "<p><b id=\"1\">a</b></p><p><b id=\"2\" class=\"x\">b</b></p>")
+  page = html.fragment("<p><b id=1 class=x>a<p>b")
+  page.remove_attr(page.pick("b").nodes()[1], "id")
+  assert_eq(page.html(), "<p><b id=\"1\" class=\"x\">a</b></p><p><b class=\"x\">b</b></p>")
+}
+
+fn test_names_and_places() {
+  var page = html.fragment("<ul><li>1<li>2<li>3</ul><p>a <b>b</b> c</p>")
+  page.rename(page.pick("b"), "strong")
+  page.rename(page.pick("strong"), "My-Word")
+  page.rename(page.whole(), "x")
+  let items = page.pick("li").nodes()
+  page.move(items[2], html.First, page.pick("ul").nodes()[0])
+  assert_eq(page.pick("ul").text(), "312")
+  page.move(page.pick("li:last-child"), html.After, page.pick("p").nodes()[0])
+  assert_eq(page.html(), "<ul><li>3</li><li>1</li></ul><p>a <my-word>b</my-word> c</p><li>2</li>")
+  page.copy(page.pick("my-word"), html.Last, page.pick("ul").nodes()[0])
+  page.move(page.pick("ul my-word"), html.Instead, page.pick("p").nodes()[0])
+  assert_eq(page.html(), "<ul><li>3</li><li>1</li></ul><my-word>b</my-word><li>2</li>")
+  page.unwrap(page.pick("ul, li, nothing"))
+  assert_eq(page.html(), "31<my-word>b</my-word>2")
+  page.empty(page.pick("*"))
+  page.empty(page.whole())
+  page.set_text(page.whole(), "no")
+  page.set_html(page.whole(), "<i>x</i>")
+  assert_eq(page.html(), "31<my-word></my-word>2<i>x</i>")
+  page.remove(page.whole())
+  page.remove(page.pick("i"))
+  assert_eq(page.html(), "31<my-word></my-word>2")
+}
+
+fn test_pieces_are_read_where_they_go() {
+  var page = html.fragment("<table><tr><td>1</table><svg></svg><p>x</p>")
+  page.append(page.pick("tr"), "<td>2")
+  page.append(page.pick("svg"), "<foreignobject/>")
+  page.append(page.pick("p"), "<td>3")
+  assert_eq(
+    page.html(),
+    "<table><tbody><tr><td>1</td><td>2</td></tr></tbody></table><svg><foreignObject></foreignObject></svg><p>x3</p>",
+  )
+  assert_eq(html.fragment_in("<path/>x", "svg g", html.Options()).html(), "<path></path>x")
+  assert_eq(html.fragment_in("<mi>x", "math", html.Options()).html(), "<mi>x</mi>")
+  assert_eq(html.fragment_in("<mi/>x", "math mrow", html.Options()).pick("mi").nodes()[0].space().text(), "mathml")
+  assert_eq(html.fragment_in("<b>x", "", html.Options()).html(), "<b>x</b>")
+  assert_eq(html.fragment_in("<b>x", "my-box", html.Options()).html(), "<b>x</b>")
+  assert_eq(html.fragment_in("<b>x</b>", "textarea", html.Options()).html(), "&lt;b&gt;x&lt;/b&gt;")
+}
+
+fn test_from_another_page() {
+  let other = html.parse("<!DOCTYPE html PUBLIC \"a\" \"\"><!--c--><?t d?><my-box my-own=1 id=2>caf&eacute; <b>x</b></my-box>")
+  var page = html.fragment("<p>x</p>")
+  let place = page.pick("p").nodes()[0]
+  page.copy(other.pick("my-box"), html.Last, place)
+  assert_eq(page.html(), "<p>x<my-box my-own=\"1\" id=\"2\">café <b>x</b></my-box></p>")
+  for node in other.whole().contents() {
+    if node.kind() != html.Element {
+      page.copy(node, html.Before, place)
+    }
+  }
+  assert(page.html().starts_with("<!DOCTYPE html PUBLIC \"a\" \"\"><!--c--><?t d?><p>"))
+}
+
+fn test_what_was_taken_out() {
+  var page = html.fragment("<p>a</p><p>b</p>")
+  let gone = page.pick("p").nodes()[0]
+  page.remove(gone)
+  page.after(gone, "<i>1</i>")
+  page.wrap(gone, "<div></div>")
+  page.unwrap(gone)
+  page.set_text(gone, "back")
+  assert_eq(page.html(), "<p>b</p>")
+  page.move(gone, html.Last, page.whole())
+  assert_eq(page.html(), "<p>b</p><p>back</p>")
+  // A text has no inside.
+  page.append(page.pick("p").nodes()[0].contents()[0], "<i>1</i>")
+  assert_eq(page.html(), "<p>b</p><p>back</p>")
+  // Nor has a text an element for what is around.
+  page.wrap(page.pick("p"), "only words")
+  page.wrap_all(page.pick("nothing"), "<div></div>")
+  assert_eq(page.html(), "only words<p>b</p>only words<p>back</p>")
+  page.wrap(page.pick("p:last-child"), "<!--c--><div>x<i></i></div>")
+  assert_eq(page.html(), "only words<p>b</p>only words<!--c--><div>x<i><p>back</p></i></div>")
+}
+
+fn test_a_page_that_is_too_long() {
+  let page = html.parse_with("<p>été</p>", html.Options(max_bytes: 7))
+  assert_eq(page.pick("p").text(), "ét")
+  // Not a half of a character.
+  assert_eq(html.parse_with("<p>été</p>", html.Options(max_bytes: 4)).html(), "<html><head></head><body><p></p></body></html>")
+  assert_eq(html.parse_with("ééé", html.Options(max_bytes: 1)).text(), "")
+}
+
+fn test_attributes_of_a_second_html_tag() {
+  // The first <html> is there because of the <p>, but has none of its attributes.
+  let page = html.parse("<p id=x a b c><html id=y a b><body id=z>")
+  assert_eq(page.html(), "<html id=\"y\" a=\"\" b=\"\"><head></head><body id=\"z\"><p id=\"x\" a=\"\" b=\"\" c=\"\"></p></body></html>")
+}
+
+// A place in MathML where HTML can stand, for a tag that closes the <svg> in it.
+fn test_out_of_an_svg_in_a_formula() {
+  assert_eq(
+    html.fragment("<math><annotation-xml encoding=text/html><svg><b>x").html(),
+    "<math><annotation-xml encoding=\"text/html\"><svg></svg><b>x</b></annotation-xml></math>",
+  )
+}
+
+fn test_a_list_of_nodes() {
+  var page = html.fragment("<ul><li>1<li>2<li>3</ul><p>x</p>")
+  let ul = page.pick("ul").nodes()[0]
+  page.remove(ul.children().slice(1, 3))
+  page.add_class(ul.children(), "a")
+  page.add_class(ul.children().slice(0, 0), "b")
+  page.copy(ul.children().slice(0, 0), html.Last, ul)
+  assert_eq(page.html(), "<ul><li class=\"a\">1</li></ul><p>x</p>")
+
+  // Nodes from before and after a change.
+  let before = page.pick("p").nodes()[0]
+  page.append(page.pick("p"), "<b>y</b>")
+  page.set_attr([before, page.pick("b").nodes()[0]], "title", "z")
+  assert_eq(page.pick("p").outer_html(), "<p title=\"z\">x<b title=\"z\">y</b></p>")
+}
+
+fn test_doctypes_go_along() {
+  let from = html.parse("<!DOCTYPE html><!DOCTYPE x>")
+  var page = html.fragment("<p>x</p>")
+  page.copy(from.whole().contents(), html.First, page.whole())
+  assert(page.html().starts_with("<!DOCTYPE html>"), page.html())
+}
+
+fn test_names_that_a_page_made_up() {
+  // A NUL in a name becomes U+FFFD, and the second one is found again.
+  let page = html.fragment("<x\0y>a</x\0y><X\0Y>b</x\0y>")
+  assert_eq(page.html(), "<x�y>a</x�y><x�y>b</x�y>")
+  assert_eq(page.pick("x�y").len(), 2)
+
+  // Two names with the same hash: too rare to wait for.
+  let kept: List[Byte] = [120, 121, 122]
+  let marked: List[Byte] = [120, 239, 191, 189]
+  assert(scanning.same_name("XYZ".to_bytes(), 0, 3, kept, 0, 3))
+  assert(not scanning.same_name("XYA".to_bytes(), 0, 3, kept, 0, 3))
+  assert(not scanning.same_name("XYZA".to_bytes(), 0, 4, kept, 0, 3))
+  assert(not scanning.same_name("XY".to_bytes(), 0, 2, kept, 0, 3))
+  assert(scanning.same_name("X\0".to_bytes(), 0, 2, marked, 0, 4))
+  assert(not scanning.same_name("X\0".to_bytes(), 0, 2, kept, 0, 3))
+}
+
+fn test_a_select_in_a_select() {
+  assert_eq(html.fragment_in("<select><option>x</select>", "select", html.Options()).html(), "<option>x</option>")
+}
+
+// ================================================================ mistakes of the program
+
+fn other_page() {
+  var page = html.fragment("<p>x</p>")
+  page.remove(html.fragment("<p>x</p>").pick("p"))
+}
+
+fn two_pages() {
+  var page = html.fragment("<p>x</p>")
+  page.copy([page.pick("p").nodes()[0], html.fragment("<p>x</p>").pick("p").nodes()[0]], html.Last, page.whole())
+}
+
+fn page_after() {
+  var page = html.fragment("<p>x</p>")
+  let before = page
+  page.append(page.pick("p"), "<b>y</b>")
+  var old = before
+  old.remove(page.pick("b"))
+}
+
+fn bad_attribute() {
+  var page = html.fragment("<p>x</p>")
+  page.set_attr(page.pick("p"), "a b", "")
+}
+
+fn bad_element() {
+  var page = html.fragment("<p>x</p>")
+  page.rename(page.pick("p"), "a b")
+}
+
+fn into_itself() {
+  var page = html.fragment("<p><b>x</b></p>")
+  page.move(page.pick("p"), html.Last, page.pick("b").nodes()[0])
+}
+
+fn other_selection() {
+  let _both = html.fragment("<p>x</p>").pick("p").and(html.fragment("<p>x</p>").pick("p"))
+}
+
+fn bad_selector() {
+  let _none = html.fragment("<p>x</p>").pick("p[")
+}
+
+fn bad_rules() {
+  let _cleaner = html.cleaner(html.Rules().allow("script", []))
+}
+
+fn assert_stops(worker: Process, why: String) {
+  match worker.wait() {
+    Crashed(message) -> assert(message.contains(why), message)
+    _ -> assert(false, "it went on: {why}")
+  }
+}
+
+fn test_mistakes_stop_the_program() {
+  assert_stops(spawn other_page(), "html: these nodes are of another page: `page.copy(...)` takes them over")
+  assert_stops(spawn two_pages(), "html: these nodes are of more than one page: copy those of each page")
+  assert_stops(spawn page_after(), "html: these nodes were found in a copy of the page that has changed since")
+  assert_stops(spawn bad_attribute(), "html: `a b` can't be an attribute's name")
+  assert_stops(spawn bad_element(), "html: `a b` can't be an element's name")
+  assert_stops(spawn into_itself(), "html: a node can't go into itself")
+  assert_stops(spawn other_selection(), "html: these nodes are of another page")
+  assert_stops(spawn bad_selector(), "html: the selector `p[`")
+  assert_stops(spawn bad_rules(), "html: <script> can't be allowed")
+}

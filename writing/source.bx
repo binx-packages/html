@@ -194,6 +194,10 @@ private fn starts_with_line(n: List[Int], s: Bytes, more: List[Byte], node: Int)
   (ref & 1 == 1 ? more[from(ref)] : s.byte(from(ref))) == 10
 }
 
+// Spaces before a line stop here: at 500 levels, a page of a kilobyte would have
+// a megabyte of them.
+let MOST_LEVELS = 40
+
 // ================================================================ the writer
 
 // Steps of a tag. A node starts at START; attributes are VALUES and what's
@@ -232,7 +236,7 @@ fn write(n: List[Int], s: Bytes, more: List[Byte], names: List[Int], root: Int, 
   var deep = 0
   var lined = [0]
   var due = 0
-  var starts = true          // right after a block's tag: a space isn't needed
+  var starts = true          // after a block's tag, or a space: another isn't needed
   var pre = 0
   if readable {
     lined[0] = holds_lines(n, s, more, root) ? 1 : 0
@@ -264,7 +268,7 @@ fn write(n: List[Int], s: Bytes, more: List[Byte], names: List[Int], root: Int, 
         if readable and pre == 0 and is_block(n, s, more, at) {
           due = out.len() == 0 ? 0 : 2
         }
-        starts = false
+        starts = starts and kind == ELEMENT and not is_void(what)
         piece = kind == COMMENT ? OPEN_COMMENT : OPEN
         step = kind == ELEMENT ? NAMED : (kind == COMMENT ? BODY : (kind == DOCTYPE ? ADDRESS : KEY))
       }
@@ -332,7 +336,7 @@ fn write(n: List[Int], s: Bytes, more: List[Byte], names: List[Int], root: Int, 
           }
           lined[deep] = lines ? 1 : 0
           due = lines ? 2 : 0
-          starts = is_block(n, s, more, at)
+          starts = starts or is_block(n, s, more, at)
         }
         at = n[at + FIRST]
         step = START
@@ -430,9 +434,11 @@ fn write(n: List[Int], s: Bytes, more: List[Byte], names: List[Int], root: Int, 
         starts = false
       }
       if due == 1 or due == 2 {
-        for j in 0..(due == 2 ? 2 * deep + 1 : 1) {
+        let level = deep < MOST_LEVELS ? deep : MOST_LEVELS
+        for j in 0..(due == 2 ? 2 * level + 1 : 1) {
           out.push(j == 0 and due == 2 ? 10 : 32)
         }
+        starts = due == 1
         due = 0
       }
       let word = escape_of(b, mode)

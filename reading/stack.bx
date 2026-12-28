@@ -2,7 +2,7 @@
   reading/stack.bx: the elements that are open. An inner part of the html
   package: use `import html`.
 
-  The stack has an entry per element: its node << NODE_AT, its name's number
+  The stack has an entry per element: its node << 32, its name's number
   << 2, and its namespace. `depth` says how many entries count: what's above
   is left from before. Nothing here changes it: the answers are depths, how
   many elements stay open.
@@ -11,7 +11,6 @@
 import names.known
 import tree.arena
 
-let NODE_AT = 32
 let NAMED = 4294967295   // the name and the namespace of an entry
 
 // ================================================================ one entry
@@ -77,10 +76,7 @@ fn in_scope(stack: List[Int], depth: Int, name: Int, ends: Int) -> Bool {
     if e & NAMED == name << 2 {
       return true
     }
-    if flags(e) & ends != 0 {
-      return false
-    }
-    i -= 1
+    i = flags(e) & ends != 0 ? -1 : i - 1
   }
   false
 }
@@ -92,7 +88,7 @@ fn has(stack: List[Int], depth: Int, open: List[Int], name: Int, ends: Int) -> B
 }
 
 let USUAL = 2             // the scope: known.IS_SCOPE
-let IN_LIST = 2050        // and known.IS_LISTS
+let IN_LIST = 2050        // and <ol> and <ul>
 let IN_TABLES = 4096      // known.IS_TABLE_SCOPE
 
 fn in_button_scope(stack: List[Int], depth: Int, name: Int) -> Bool {
@@ -102,10 +98,7 @@ fn in_button_scope(stack: List[Int], depth: Int, name: Int) -> Bool {
     if e & NAMED == name << 2 {
       return true
     }
-    if flags(e) & known.IS_SCOPE != 0 or html_name(e) == known.BUTTON {
-      return false
-    }
-    i -= 1
+    i = flags(e) & known.IS_SCOPE != 0 or html_name(e) == known.BUTTON ? -1 : i - 1
   }
   false
 }
@@ -118,10 +111,7 @@ fn has_heading(stack: List[Int], depth: Int) -> Bool {
     if f & known.IS_HEADING != 0 {
       return true
     }
-    if f & known.IS_SCOPE != 0 {
-      return false
-    }
-    i -= 1
+    i = f & known.IS_SCOPE != 0 ? -1 : i - 1
   }
   false
 }
@@ -133,10 +123,7 @@ fn node_in_scope(stack: List[Int], depth: Int, wanted: Int) -> Bool {
     if node(stack[i]) == wanted {
       return true
     }
-    if flags(stack[i]) & known.IS_SCOPE != 0 {
-      return false
-    }
-    i -= 1
+    i = flags(stack[i]) & known.IS_SCOPE != 0 ? -1 : i - 1
   }
   false
 }
@@ -148,14 +135,6 @@ fn node_in_scope(stack: List[Int], depth: Int, wanted: Int) -> Bool {
 fn implied(stack: List[Int], depth: Int, except: Int) -> Int {
   var d = depth
   while d > 1 and flags(stack[d - 1]) & known.IS_IMPLIED != 0 and html_name(stack[d - 1]) != except {
-    d -= 1
-  }
-  d
-}
-
-fn implied_all(stack: List[Int], depth: Int) -> Int {
-  var d = depth
-  while d > 1 and flags(stack[d - 1]) & known.IS_THOROUGH != 0 {
     d -= 1
   }
   d

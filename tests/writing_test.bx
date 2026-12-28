@@ -1,0 +1,193 @@
+/*
+  tests/writing_test.bx: pages written back, as the standard says and for a
+  person; letters, encodings and tokens.
+*/
+
+import document.document
+import document.encodings
+import document.tokens
+import fs
+import json
+
+fn again(text: String) -> String {
+  document.fragment(text).html()
+}
+
+// ---------------------------------------------------------------- as HTML
+
+fn test_what_letters_become() {
+  assert_eq(again("a &lt; b &amp;amp; c > d \" ' &nbsp;"), "a &lt; b &amp;amp; c &gt; d \" ' &nbsp;")
+  assert_eq(again("<p title='<a> & \" &nbsp;'>"), "<p title=\"&lt;a&gt; &amp; &quot; &nbsp;\"></p>")
+  assert_eq(again("<script>a < b && c</script><style>a>b</style>"), "<script>a < b && c</script><style>a>b</style>")
+  assert_eq(again("<textarea>a < b</textarea><title>a&b</title>"), "<textarea>a &lt; b</textarea><title>a&amp;b</title>")
+  assert_eq(again("Â é  ¡"), "Â&nbsp;é&nbsp; ¡")
+}
+
+fn test_tags_and_comments() {
+  assert_eq(again("<br><img src=x><hr/>"), "<br><img src=\"x\"><hr>")
+  assert_eq(again("<!--a--><?b c?><p>"), "<!--a--><?b c?><p></p>")
+  assert_eq(again("<svg><path/><a xlink:href=x></a></svg>"), "<svg><path></path><a xlink:href=\"x\"></a></svg>")
+  assert_eq(again("<template><p>x</template>"), "<template><p>x</p></template>")
+}
+
+fn test_a_line_at_the_start_of_pre() {
+  // The first one isn't read: a second one keeps the page as it is.
+  assert_eq(again("<pre>\n\nx</pre><pre>\nx</pre>"), "<pre>\n\nx</pre><pre>x</pre>")
+  assert_eq(again("<textarea>\n\nx</textarea><listing><b>x</b></listing>"), "<textarea>\n\nx</textarea><listing><b>x</b></listing>")
+}
+
+// What the standard's own trees give when they're written and read again: the
+// same, but for the few that no HTML can say: a link in a link, a <p> in a <p>,
+// what follows <plaintext>, a <script> that ends in the middle of a comment.
+fn test_read_write_read() -> ! {
+  var same = 0
+  var others = 0
+  for line in fs.read("tests/data/trees.txt").trim().split("\n") {
+    let case: List[String] = json.decode(line)
+    let first = document.parse(case[1]).html()
+    if document.parse(first).html() == first {
+      same++
+    } else {
+      others++
+    }
+  }
+  assert_eq([same, others], [1911, 62])
+}
+
+// ---------------------------------------------------------------- for a person
+
+fn test_readable() {
+  let page = document.fragment("<div><h1>Le  marché</h1><p>Des <b>pommes </b>et des <i> poires</i> .</p><ul><li>un<li><p>deux</p></ul><pre>\na\n  b</pre><!-- c --><p></p><br>x</div>")
+  assert_eq(page.readable(), """
+    <div>
+      <h1>Le marché</h1>
+      <p>Des <b>pommes</b> et des <i>poires</i> .</p>
+      <ul>
+        <li>un</li>
+        <li>
+          <p>deux</p>
+        </li>
+      </ul>
+      <pre>a
+      b</pre>
+      <!-- c -->
+      <p></p>
+      <br>x
+    </div>
+    """.trim().replace("  b</pre>", "  b</pre>"))
+}
+
+// ---------------------------------------------------------------- letters
+
+fn test_escaping() {
+  assert_eq(tokens.escape("<a href=\"x\" title='y'>R&B</a>"), "&lt;a href=&quot;x&quot; title=&#39;y&#39;&gt;R&amp;B&lt;/a&gt;")
+  assert_eq(tokens.escape("été"), "été")
+  assert_eq(tokens.escape_unquoted("a b=c/d`\te\0"), "a&#32;b&#61;c&#47;d&#96;&#9;e&#0;")
+  assert_eq(tokens.unescape("&lt;p&gt; caf&eacute; &#233;&#xE9; &amp;lt; &copy2 &zothing; & &NotEqualTilde; &#0;"), "<p> café éé &lt; ©2 &zothing; & ≂̸ �")
+  assert_eq(tokens.unescape("a\0b"), "a\0b")
+  assert_eq(document.fragment("<p title={tokens.escape_unquoted("a b=c/d`>")}>x</p>").pick("p").attr("title") ?? "", "a b=c/d`>")
+}
+
+fn test_is_it_html() {
+  assert(not tokens.has_tags("a < b && c > d &amp; <3"))
+  assert(not tokens.has_tags(""))
+  assert(tokens.has_tags("a <b>c</b>"))
+  assert(tokens.has_tags("a</b>"))
+  assert(tokens.has_tags("<!--x-->"))
+}
+
+fn test_tokens() {
+  var out: List[String] = []
+  for t in tokens.tokens("<!DOCTYPE HTML><P Class=x id>a &amp; b<br/></P><!--c--><?d e?><script><b></script>") {
+    var line = "{t.kind.text()} {t.name}|{t.text}"
+    for a in t.attrs {
+      line = "{line} {a.name}={a.value}"
+    }
+    out.push(line + (t.ends ? " ends" : "") + (t.closes_itself ? " closes" : ""))
+  }
+  assert_eq(out.join("\n"), """
+    doctype html|
+    element p| class=x id=
+    text |a & b
+    element br| closes
+    element p| ends
+    comment |c
+    instruction d|e
+    element script|
+    text |<b>
+    element script| ends
+    """.trim())
+}
+
+// ---------------------------------------------------------------- encodings
+
+fn read(data: List[Byte], charset: String) -> String! {
+  encodings.parse_bytes(data.to_bytes(), document.Options(charset: charset)).text()
+}
+
+fn bytes_of(start: String, more: List[Int]) -> List[Byte] {
+  var out: List[Byte] = []
+  for i in 0..start.len() {
+    out.push(start.byte(i))
+  }
+  for b in more {
+    out.push(b)
+  }
+  out
+}
+
+fn test_what_a_page_is_written_in() -> ! {
+  // ---- UTF-8, said or not, and with what isn't
+  assert_eq(read(bytes_of("é", []), ""), "é")
+  assert_eq(read(bytes_of("é", []), "UTF-8"), "é")
+  assert_eq(read(bytes_of("", [239, 187, 191, 97]), "latin1"), "a")
+  assert_eq(read(bytes_of("<meta charset=utf-8>a", [233, 98]), ""), "a�b")
+
+  // ---- Windows-1252
+  assert_eq(read([97, 0, 98], "latin1"), "ab")
+  assert_eq(read(bytes_of("caf", [233, 32, 128]), ""), "café €")
+  assert_eq(read(bytes_of("caf", [195, 169]), "ISO-8859-1"), "cafÃ©")
+  assert_eq(read(bytes_of("<meta http-equiv=Content-Type content='text/html; charset=windows-1252'>", [195, 169]), ""), "Ã©")
+  assert_eq(read(bytes_of("<meta name=x content='charset=latin1'><meta http-equiv=content-type content=text/html>é", []), ""), "é")
+  assert_eq(encodings.encoding_of("<!--<meta charset=latin1>-->é".to_bytes(), "").text(), "utf-8")
+
+  // ---- UTF-16, which can't say it in a <meta>
+  assert_eq(read(bytes_of("", [255, 254, 233, 0, 61, 216, 0, 222]), ""), "é😀")
+  assert_eq(read(bytes_of("", [254, 255, 0, 233, 216, 61, 222, 0]), ""), "é😀")
+  assert_eq(read(bytes_of("", [97, 0, 0, 0, 61, 216, 98, 0, 0, 222, 99]), "utf-16"), "a�b��")
+  assert_eq(read(bytes_of("", [0, 97]), "UTF-16BE"), "a")
+  assert_eq(read(bytes_of("<meta charset=utf-16>é", []), ""), "é")
+  assert_eq(read([], ""), "")
+  assert_eq(read([97], ""), "a")
+
+  let _none = read(bytes_of("x", []), "Shift_JIS") catch e {
+    assert(e.message.contains("`shift_jis`"))
+    return
+  }
+  panic("Shift_JIS was read")
+}
+
+fn test_bytes_that_arent_utf8() -> ! {
+  // As the standard's decoder: one mark for each piece that could have been.
+  let cases = [
+    [255, 97],
+    [226, 130, 97],
+    [240, 159, 152, 97],
+    [237, 160, 128, 97],
+    [192, 128, 97],
+    [244, 144, 97],
+    [226, 130, 172, 97],
+    [240, 144, 128, 128, 97],
+    [194],
+    [0, 200, 97],
+  ]
+  var out: List[String] = []
+  for case in cases {
+    out.push(read(bytes_of("", case), "utf-8"))
+  }
+  assert_eq(out.join("|"), "�a|�a|�a|���a|��a|��a|€a|𐀀a|�|�a")
+}
+
+fn test_a_mark_at_the_start_of_a_text() {
+  assert_eq(document.parse("﻿<p>x").html(), "<html><head></head><body><p>x</p></body></html>")
+}

@@ -426,3 +426,34 @@ private fn lines_before(s: Bytes, place: Int) -> Int {
   }
   lines
 }
+
+// ================================================================ a list of nodes
+
+// What `children()` and the like give can be changed at once too.
+extend List[Node] implements Nodes {
+  fn ids(self) -> List[Int] {
+    var out: List[Int] = []
+    for node in self {
+      out.push(node.id)
+    }
+    out
+  }
+
+  // 0 when they aren't of one page.
+  fn key(self) -> Int {
+    var key = self.len() == 0 ? 0 : self[0].key()
+    for node in self {
+      key = node.key() == key ? key : 0
+    }
+    key
+  }
+
+  // The page as the last of them knew it: it has all the nodes.
+  fn home(self) -> Page {
+    var out = self[0].home()
+    for node in self {
+      out = node.home().nodes.len() > out.nodes.len() ? node.home() : out
+    }
+    out
+  }
+}

@@ -105,12 +105,12 @@ type Maker {
     self.table.push(list.len())
     for scheme in list {
       let s = scheme.lower().to_bytes()
-      if s.len() == 0 or s.len() > 16 or not is_a_name(scheme.lower()) {
+      if s.len() > 16 or scheme.contains(":") or not is_a_name(scheme.lower()) {
         self.wrong("`{scheme}` isn't the scheme of an address: \"https\", without `:`")
         return
       }
       if ["javascript", "vbscript", "livescript", "data", "blob", "filesystem", "view-source"].contains(scheme.lower()) {
-        self.wrong("addresses with `{scheme}:` can't be allowed{scheme == "data" ? "; `data_images: true` is for images" : ": they can run a script"}")
+        self.wrong("addresses with `{scheme}:` can't be allowed{scheme.lower() == "data" ? "; `data_images: true` is for images" : ": they can run a script"}")
         return
       }
       self.table.push(letters(s, 0))
@@ -192,7 +192,7 @@ type Maker {
       }
     }
     for one in set.styles {
-      if not is_a_name(one) {
+      if one.contains(":") or not is_a_name(one) {
         self.wrong("`{one}` isn't a CSS property")
       }
     }
@@ -349,9 +349,11 @@ private fn is_a_name(name: String) -> Bool {
   name.len() > 0
 }
 
+// A stranger's name goes on with letters, digits and `-` too: `<x-a<img>` is one
+// element for a browser, but not for everything that reads HTML.
 fn starts_with_one(name: String, starts: List[String]) -> Bool {
   for start in starts {
-    if name.starts_with(start) {
+    if name.starts_with(start) and is_a_name(name) {
       return true
     }
   }

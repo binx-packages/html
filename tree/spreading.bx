@@ -1,0 +1,198 @@
+/*
+  tree/spreading.bx: steps from many nodes at once. An inner part of the html
+  package: use `import html`.
+
+  A step from each node by itself goes through the same siblings again and again:
+  for ten thousand items of a list, a hundred million of them. Here no node is
+  gone through twice.
+*/
+
+import tree.arena.{FIRST, NEXT, PARENT, PREV, WIDTH, is_element}
+import tree.walking.{after}
+
+// All the elements that a link leads to from each node, one after the other,
+// up to one of `stops` and without it.
+fn along_all(n: List[Int], some: List[Int], link: Int, stops: List[Int]) -> List[Int] {
+  var out: List[Int] = []
+  var seen = List.filled(n.len() / WIDTH + 1, 0)
+  for stop in stops {
+    seen[stop / WIDTH] = 1
+  }
+  for node in some {
+    var at = n[node + link]
+    // Where another one went before, what follows is there already.
+    while at != 0 and seen[at / WIDTH] == 0 {
+      seen[at / WIDTH] = 1
+      if is_element(n[at]) {
+        out.push(at)
+      }
+      at = n[at + link]
+    }
+  }
+  out
+}
+
+// The first of the nodes that hang beside this one.
+fn first_beside(n: List[Int], node: Int) -> Int {
+  let parent = n[node + PARENT]
+  parent == 0 and n[FIRST] != node and n[node + PREV] == 0 ? node : n[parent + FIRST]
+}
+
+// The other elements in the parent of each, once.
+fn beside_all(n: List[Int], some: List[Int]) -> List[Int] {
+  var out: List[Int] = []
+  // For the first node of each row: the one that had its siblings taken, and -1
+  // when that one was taken too.
+  var taken = List.filled(n.len() / WIDTH + 1, 0)
+  for node in some {
+    let first = first_beside(n, node)
+    let before = taken[first / WIDTH]
+    if before == 0 {
+      taken[first / WIDTH] = node
+      var at = first
+      while at != 0 {
+        if at != node and is_element(n[at]) {
+          out.push(at)
+        }
+        at = n[at + NEXT]
+      }
+    } else if before > 0 and before != node {
+      taken[first / WIDTH] = -1
+      out.push(before)
+    }
+  }
+  out
+}
+
+/*
+  Those of `found` that are in one of `roots`: first what is in the first root,
+  then what is in the second and wasn't in the first... `found` is as the page
+  has them, and so is each of these parts.
+*/
+fn within_all(n: List[Int], roots: List[Int], found: List[Int]) -> List[Int] {
+  let nobody = roots.len()
+  // For each node, the first of the roots around it.
+  var owner = List.filled(n.len() / WIDTH + 1, nobody)
+  var own = List.filled(n.len() / WIDTH + 1, nobody)
+  for i in 0..roots.len() {
+    if own[roots[i] / WIDTH] > i {
+      own[roots[i] / WIDTH] = i
+    }
+  }
+  var at = after(n, 0, 0)
+  while at != 0 {
+    let up = n[at + PARENT] / WIDTH
+    owner[at / WIDTH] = owner[up] < own[up] ? owner[up] : own[up]
+    at = after(n, at, 0)
+  }
+
+  // ---- in the roots' order, by counting
+  var places = List.filled(nobody + 2, 0)
+  for node in found {
+    places[owner[node / WIDTH] + 1] += 1
+  }
+  for i in 1..nobody + 1 {
+    places[i] += places[i - 1]
+  }
+  var out = List.filled(places[nobody], 0)
+  for node in found {
+    let who = owner[node / WIDTH]
+    if who < nobody {
+      out[places[who]] = node
+      places[who] += 1
+    }
+  }
+  out
+}
+
+// 1 for each of `some` that has one of `found` in it.
+fn holding_one(n: List[Int], some: List[Int], found: List[Int]) -> List[Int] {
+  var marks = List.filled(n.len() / WIDTH + 1, 0)
+  for node in found {
+    var at = n[node + PARENT]
+    while at != 0 and marks[at / WIDTH] == 0 {
+      marks[at / WIDTH] = 1
+      at = n[at + PARENT]
+    }
+    marks[0] = 1
+  }
+  var out: List[Int] = []
+  for node in some {
+    out.push(marks[node / WIDTH])
+  }
+  out
+}
+
+// For each node, the nearest of `found`: itself, or what it's in; each once.
+fn nearest_all(n: List[Int], some: List[Int], found: List[Int]) -> List[Int] {
+  var out: List[Int] = []
+  // 1 for one of `found`, 2 for one that's in `out`, 3 where we went before.
+  var marks = List.filled(n.len() / WIDTH + 1, 0)
+  for node in found {
+    marks[node / WIDTH] = 1
+  }
+  for node in some {
+    var at = node
+    while at != 0 and marks[at / WIDTH] == 0 {
+      marks[at / WIDTH] = 3
+      at = n[at + PARENT]
+    }
+    if at != 0 and marks[at / WIDTH] == 1 {
+      marks[at / WIDTH] = 2
+      out.push(at)
+    }
+  }
+  out
+}
+
+// ---- one step from each
+
+// The next element, or the one before.
+fn beside_each(n: List[Int], some: List[Int], link: Int) -> List[Int] {
+  var out: List[Int] = []
+  // 1: gone through; what comes after it was found then.
+  var seen = List.filled(n.len() / WIDTH + 1, 0)
+  for node in some {
+    var at = n[node + link]
+    while at != 0 and seen[at / WIDTH] == 0 {
+      seen[at / WIDTH] = 1
+      if is_element(n[at]) {
+        out.push(at)
+        break
+      }
+      at = n[at + link]
+    }
+  }
+  out
+}
+
+// What is right in each: elements, or all of it.
+fn children_of(n: List[Int], some: List[Int], all: Bool) -> List[Int] {
+  var out: List[Int] = []
+  var seen = List.filled(n.len() / WIDTH + 1, 0)
+  for node in some {
+    var at = seen[node / WIDTH] == 1 ? 0 : n[node + FIRST]
+    seen[node / WIDTH] = 1
+    while at != 0 {
+      if all or is_element(n[at]) {
+        out.push(at)
+      }
+      at = n[at + NEXT]
+    }
+  }
+  out
+}
+
+fn parent_of_each(n: List[Int], some: List[Int]) -> List[Int] {
+  var out: List[Int] = []
+  var seen = List.filled(n.len() / WIDTH + 1, 0)
+  seen[0] = 1
+  for node in some {
+    let up = n[node + PARENT]
+    if seen[up / WIDTH] == 0 {
+      seen[up / WIDTH] = 1
+      out.push(up)
+    }
+  }
+  out
+}

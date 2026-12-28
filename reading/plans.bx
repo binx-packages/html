@@ -42,7 +42,6 @@ let IN_FRAMESET = 17
 let AFTER_FRAMESET = 18
 let AT_END = 19          // after </html>
 let AT_FRAMES_END = 20
-let TOKENS = 21          // no page at all: each token as it is
 
 // ================================================================ tokens
 
@@ -64,7 +63,6 @@ let IN_SELECT = 16       // the text goes into a <select>
 let IS_HIDDEN = 32       // the token has type="hidden"
 let IS_COLORED = 64      // the token has a color, a face or a size
 let IS_SECOND = 128      // the rules see this token once more
-let HAS_HEAD = 256
 let IN_FRAGMENT = 512    // a piece of a page, not a whole one
 let MAY_FRAME = 1024     // nothing in the page yet that a <frameset> can't replace
 
@@ -119,10 +117,6 @@ let READ_TITLE = 2097152     // but references
 let READ_RAW = 4194304
 let READ_SCRIPT = 6291456
 let READ_REST = 8388608      // to the end of the page
-
-let GO_AT = 24
-let ARG_AT = 29
-let DEPTH_AT = 39
 
 // The next mode.
 @inline

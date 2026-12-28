@@ -95,6 +95,9 @@ type Compiled {
 
   // For each selector between commas.
   weights: List[Weight]
+
+  // It has a `:scope`: what fits depends on where the search starts.
+  scoped: Bool
 }
 
 // A name in a part's tests: which number it is for, and which half of it.
@@ -119,7 +122,7 @@ private type Parser {
   l: Letters
   nested: Int = 0
 
-  out: Compiled = Compiled([], "".to_bytes(), [], [], [])
+  out: Compiled = Compiled([], "".to_bytes(), [], [], [], false)
 
   // The program being made.
   parts: List[Part] = []
@@ -297,7 +300,10 @@ private type Parser {
         self.place(NTH_LAST_TYPE, TYPES | WHOLE)
       }
       "root" -> self.test(ROOT, 0, 0)
-      "scope" -> self.test(SCOPE, 0, 0)
+      "scope" -> {
+        self.out.scoped = true
+        self.test(SCOPE, 0, 0)
+      }
       "empty" -> self.test(EMPTY, 0, 0)
       "checked" -> self.test(CHECKED, 0, 0)
       "disabled" -> self.form(DISABLED)
@@ -644,7 +650,7 @@ fn compile(css: String) -> Compiled! {
 
 // The names that every page has the same number for are done here, once.
 private fn numbered(all: Compiled) -> Compiled {
-  var out = Compiled(all.programs, all.words, [], [], all.weights)
+  var out = Compiled(all.programs, all.words, [], [], all.weights, all.scoped)
   for k in 0..all.names.len() {
     let number = known_number(all.names[k].to_bytes())
     if number > 0 {
