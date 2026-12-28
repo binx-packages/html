@@ -1,0 +1,6 @@
+{
+  "name": "html_examples",
+  "dependencies": {
+    "html": ".."
+  }
+}

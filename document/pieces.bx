@@ -1,0 +1,58 @@
+/*
+  document/pieces.bx: HTML that is read to go into a page. An inner part of the
+  html package: use `import html`.
+*/
+
+import document.settings.{Options}
+import names.known
+import reading.building
+import tree.arena
+import tree.page.{Page, known_number, read}
+import tree.walking.{along}
+
+// HTML to put in a page, read once for all the places of the same kind.
+type Piece {
+  html: String
+  page: Page
+  tops: List[Int]
+
+  // What it was read inside: a name and a namespace; -1 before.
+  around: Int
+
+  // Is there an element among what comes first in it?
+  fn has_element(self) -> Bool {
+    for id in self.tops {
+      if arena.is_element(self.page.nodes[id]) {
+        return true
+      }
+    }
+    false
+  }
+
+  // HTML means other things in a <tr> and in a <p>.
+  fn read_in(self, page: Page, into: Int, options: Options) -> Piece {
+    let what = page.nodes[into]
+    let around = arena.is_element(what) ? (what >> arena.NAME_AT) << 2 | (what & arena.SPACE) >> arena.SPACE_AT : known.BODY << 2
+    if around == self.around {
+      return self
+    }
+    let made = read_piece(self.html, options, page.name(around >> 2), around & 3)
+    Piece(self.html, made, along(made.nodes, made.nodes[arena.WIDTH + arena.FIRST], arena.NEXT, true), around)
+  }
+}
+
+fn unread(html: String) -> Piece {
+  Piece(html, Page(source: "".to_bytes(), nodes: [], more: [], names: [], heads: [], quirks: 0, key: 0), [], -1)
+}
+
+// A page with this HTML in it, as it reads inside this element.
+fn read_piece(text: String, options: Options, around: String, space: Int) -> Page {
+  var set = options.settings()
+  let number = known_number(around.to_bytes())
+  // A name that HTML doesn't know changes nothing: as in a <span>.
+  let name = number == 0 ? known.SPAN : number
+  set[building.AROUND] = name
+  set[building.AROUND_SPACE] = space
+  set[building.READING] = space == 0 ? building.reading_in(name, options.scripts) : 0
+  read(text, set)
+}

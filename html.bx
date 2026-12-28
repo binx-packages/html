@@ -7,11 +7,12 @@
     }
 */
 
-export document.document.{Document, Mode, Options, Place, fragment, fragment_in, parse, parse_with}
+export document.document.{Document, fragment, fragment_in, parse, parse_with}
+export document.settings.{Mode, Options, Place}
 export document.node.{Attribute, Kind, Node, Nodes, Space}
 export document.selection.{Selection}
 export document.selector.{Selector, name, quoted, selector}
-export selecting.parse.{Weight}
+export selecting.compiled.{Weight}
 export cleaning.cleaner.{Cleaner, checked_cleaner, clean, cleaner, strip}
 export cleaning.rules.{Rel, Rules, Sandbox, no_tags}
 export document.encodings.{Encoding, encoding_of, parse_bytes}

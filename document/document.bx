@@ -4,65 +4,14 @@
 */
 
 import document.node.{Node, Nodes, first_of, sure, words_of}
+import document.pieces.{Piece, read_piece, unread}
 import document.selection.{Selection, found_in}
+import document.settings.{Mode, Options, Place}
 import names.known
-import reading.building
 import reading.scanning.{is_letter}
 import tree.arena
-import tree.page.{Page, known_number, read}
+import tree.page.{Page, read}
 import tree.walking.{along, is_in}
-
-// ================================================================ settings
-
-// How browsers draw a page, by its doctype: as the standard says, or with the
-// mistakes of 1998 that old pages count on.
-enum Mode {
-  Standard = "no-quirks"
-  Almost = "limited-quirks"
-  Old = "quirks"
-}
-
-type Options {
-  // Read the page as a browser that runs scripts does: what's in <noscript> is
-  // text then, and not part of the page.
-  scripts: Bool = false
-
-  // How deep elements go into each other: what's deeper goes beside. Browsers
-  // stop at 512 too.
-  max_depth: Int = 512
-
-  // How often formatting that nobody closed, as in `<b><p><p><p>`, is opened
-  // again in all: a page of a kilobyte could ask for millions.
-  max_reopened: Int = 100_000
-
-  // The longest page: what comes after isn't read. 0 is as much as fits, which is
-  // a gigabyte.
-  max_bytes: Int = 0
-
-  // What the server says that a page is written in, for `parse_bytes`: "utf-8".
-  charset: String = ""
-
-  fn settings(self) -> List[Int] {
-    var set = List.filled(building.SETTINGS, 0)
-    set[building.WITH_SCRIPTS] = self.scripts ? 1 : 0
-    set[building.AROUND] = -1
-    set[building.MAX_DEPTH] = self.max_depth < 8 ? 8 : self.max_depth
-    set[building.MAX_REOPENED] = self.max_reopened
-    set[building.MAX_BYTES] = self.max_bytes
-    set
-  }
-}
-
-// ================================================================ where to put things
-
-// Beside a node, or in it.
-enum Place {
-  Before
-  First
-  Last
-  After
-  Instead
-}
 
 // ================================================================ a page
 
@@ -111,9 +60,9 @@ type Document {
 
   fn mode(self) -> Mode {
     match self.page.quirks {
-      1 -> Almost
-      2 -> Old
-      _ -> Standard
+      1 -> settings.Almost
+      2 -> settings.Old
+      _ -> settings.Standard
     }
   }
 
@@ -289,7 +238,7 @@ type Document {
         self.page.empty(id)
       }
     }
-    self.insert(some, Last, html)
+    self.insert(some, settings.Last, html)
   }
 
   var fn empty(self, some: Nodes) {
@@ -314,28 +263,28 @@ type Document {
   // Inside, after what's there.
   @html(html)
   var fn append(self, some: Nodes, html: String) {
-    self.insert(some, Last, html)
+    self.insert(some, settings.Last, html)
   }
 
   // Inside, before what's there.
   @html(html)
   var fn prepend(self, some: Nodes, html: String) {
-    self.insert(some, First, html)
+    self.insert(some, settings.First, html)
   }
 
   @html(html)
   var fn before(self, some: Nodes, html: String) {
-    self.insert(some, Before, html)
+    self.insert(some, settings.Before, html)
   }
 
   @html(html)
   var fn after(self, some: Nodes, html: String) {
-    self.insert(some, After, html)
+    self.insert(some, settings.After, html)
   }
 
   @html(html)
   var fn replace(self, some: Nodes, html: String) {
-    self.insert(some, Instead, html)
+    self.insert(some, settings.Instead, html)
   }
 
   // The same with the place as a value.
@@ -343,7 +292,7 @@ type Document {
   var fn insert(self, some: Nodes, place: Place, html: String) {
     var piece = unread(html)
     for id in self.mine(some) {
-      let into = place == First or place == Last ? id : self.page.nodes[id + arena.PARENT]
+      let into = place == settings.First or place == settings.Last ? id : self.page.nodes[id + arena.PARENT]
       piece = piece.read_in(self.page, into, self.options)
       self.copy_in(piece.page, piece.tops, id, place)
     }
@@ -367,7 +316,7 @@ type Document {
 
   // Hangs nodes that hang nowhere.
   private var fn hang(self, ids: List[Int], id: Int, place: Place) {
-    let inside = place == First or place == Last
+    let inside = place == settings.First or place == settings.Last
     if inside ? not (id == 0 or self.is_element(id)) : (id == 0 or self.is_loose(id)) {
       // A text has no inside, and what is out of the page has nothing beside it.
       return
@@ -382,7 +331,7 @@ type Document {
     for one in ids {
       self.page.put(one, into, before)
     }
-    if place == Instead {
+    if place == settings.Instead {
       self.page.take(id)
     }
   }
@@ -417,7 +366,8 @@ type Document {
 
   // ================================================================ around them
 
-  // Each in a copy of the HTML, in its innermost first element.
+  // Each in a copy of the HTML, in its innermost first element. HTML without an
+  // element has nowhere to put them: nothing changes then.
   @html(html)
   var fn wrap(self, some: Nodes, html: String) {
     var piece = unread(html)
@@ -443,49 +393,44 @@ type Document {
     for id in self.mine(some) {
       let had = along(self.page.nodes, self.page.nodes[id + arena.FIRST], arena.NEXT, true)
       piece = piece.read_in(self.page, id, self.options)
-      self.copy_in(piece.page, piece.tops, id, First)
-      self.move_into(had, self.innermost(self.page.nodes[id + arena.FIRST]))
+      if piece.has_element() {
+        self.copy_in(piece.page, piece.tops, id, settings.First)
+        self.move_into(had, self.innermost(self.page.nodes[id + arena.FIRST]))
+      }
     }
   }
 
   private var fn wrap_in(self, ids: List[Int], piece: Piece) {
     let first = ids[0]
-    if self.is_loose(first) {
+    if self.is_loose(first) or not piece.has_element() {
       return
     }
     let prev = self.page.nodes[first + arena.PREV]
-    self.copy_in(piece.page, piece.tops, first, Before)
+    self.copy_in(piece.page, piece.tops, first, settings.Before)
     let start = prev == 0 ? self.page.nodes[self.page.nodes[first + arena.PARENT] + arena.FIRST] : self.page.nodes[prev + arena.NEXT]
     self.move_into(ids, self.innermost(start))
   }
 
-  // The deepest first element from here on, or 0.
+  // The deepest first element from here on: there is one.
   private fn innermost(self, start: Int) -> Int {
     let n = self.page.nodes
     var at = start
-    while at != 0 and not self.is_element(at) {
-      at = n[at + arena.NEXT]
-    }
-    while at != 0 {
-      var child = n[at + arena.FIRST]
-      while child != 0 and not self.is_element(child) {
-        child = n[child + arena.NEXT]
+    var next = start
+    while next != 0 {
+      if self.is_element(next) {
+        at = next
+        next = n[at + arena.FIRST]
+      } else {
+        next = n[next + arena.NEXT]
       }
-      if child == 0 {
-        return at
-      }
-      at = child
     }
-    0
+    at
   }
 
   private var fn move_into(self, ids: List[Int], into: Int) {
     for id in ids {
-      // HTML without an element has nowhere to put them.
-      if into != 0 and not is_in(self.page.nodes, into, id) {
-        self.page.take(id)
-        self.page.put(id, into, 0)
-      }
+      self.page.take(id)
+      self.page.put(id, into, 0)
     }
   }
 
@@ -517,33 +462,6 @@ private fn can_be_attribute(name: String) -> Bool {
 
 private fn can_be_element(name: String) -> Bool {
   is_letter(name.byte(0)) and can_be_attribute(name)
-}
-
-// ================================================================ pieces
-
-// HTML to put in a page, read once for all the places of the same kind.
-type Piece {
-  html: String
-  page: Page
-  tops: List[Int]
-
-  // What it was read inside: a name and a namespace; -1 before.
-  around: Int
-
-  // HTML means other things in a <tr> and in a <p>.
-  fn read_in(self, page: Page, into: Int, options: Options) -> Piece {
-    let what = page.nodes[into]
-    let around = arena.is_element(what) ? (what >> arena.NAME_AT) << 2 | (what & arena.SPACE) >> arena.SPACE_AT : known.BODY << 2
-    if around == self.around {
-      return self
-    }
-    let made = read_piece(self.html, options, page.name(around >> 2), around & 3)
-    Piece(self.html, made, along(made.nodes, made.nodes[arena.WIDTH + arena.FIRST], arena.NEXT, true), around)
-  }
-}
-
-private fn unread(html: String) -> Piece {
-  Piece(html, Page(source: "".to_bytes(), nodes: [], more: [], names: [], heads: [], quirks: 0, key: 0), [], -1)
 }
 
 // ================================================================ reading
@@ -585,15 +503,4 @@ fn fragment_in(text: String, around: String, options: Options) -> Document {
   }
   page.take(holder)
   Document(page, options)
-}
-
-fn read_piece(text: String, options: Options, around: String, space: Int) -> Page {
-  var set = options.settings()
-  let number = known_number(around.to_bytes())
-  // A name that HTML doesn't know changes nothing: as in a <span>.
-  let name = number == 0 ? known.SPAN : number
-  set[building.AROUND] = name
-  set[building.AROUND_SPACE] = space
-  set[building.READING] = space == 0 ? building.reading_in(name, options.scripts) : 0
-  read(text, set)
 }

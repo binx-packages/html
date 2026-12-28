@@ -1,0 +1,57 @@
+/*
+  A bakery in Montreal reads the price list that a supplier sends as a web page,
+  and puts it in a page of its own, with what customers wrote about it.
+
+    cd examples && binx run montreal.bx
+*/
+
+import html
+
+// As it came: nobody closed the <li>, and two prices are missing.
+let SUPPLIER = "<title>Moulin du Plateau</title>
+<h1>Price list</h1>
+<ul class=prices>
+  <li data-sku=F1><b>Flour</b> <span class=price>24.50 $</span> <a href=/f1>details</a>
+  <li data-sku=F2><b>Rye &amp; oats</b> <span class=price>31.00 $</span> <a href=/f2>details</a>
+  <li data-sku=S1 class=gone><b>Maple sugar</b>
+  <li data-sku=S2><b>Sea salt</b>
+</ul>"
+
+let OURS = "<!DOCTYPE html><html lang=en><title>Orders</title><body><h1></h1><table><tbody></tbody></table><div id=reviews></div>"
+
+// What visitors typed: one of them isn't a customer.
+let REVIEWS = [
+  "Great flour, see <a href=\"https://example.com/bagels\">my bagels</a>!",
+  "<img src=x onerror=\"alert(1)\"><b>Nice<script>steal()</script>",
+]
+
+fn main() {
+  let list = html.parse(SUPPLIER)
+
+  // ---- reading: what can be ordered
+
+  var ours = html.parse(OURS)
+  ours.set_text(ours.pick("h1"), list.title())
+
+  for item in list.pick(".prices li").without(".gone").nodes() {
+    let name = item.pick("b").text()
+    let said = item.pick(".price").text()
+    let price = said == "" ? "no price yet" : said
+    print("{item.attr("data-sku") ?? "?"}: {name}, {price}")
+
+    // ---- changing: a row for each, where a text can't become a tag
+
+    ours.append(ours.pick("tbody"), "<tr><td></td><td></td></tr>")
+    let cells = ours.pick("tr:last-child td")
+    ours.set_text(cells.slice(0, 1), name)
+    ours.set_text(cells.slice(1, 2), price)
+  }
+
+  // ---- cleaning: what strangers wrote
+
+  for review in REVIEWS {
+    ours.append(ours.pick("#reviews"), "<blockquote>{html.clean(review)}</blockquote>")
+  }
+  print("")
+  print(ours.readable())
+}

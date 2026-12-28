@@ -3,7 +3,7 @@
   the html package: use `import html`.
 */
 
-import selecting.parse.{Compiled, placed}
+import selecting.compiled.{Compiled, placed}
 import selecting.passes.{ASKED, ITSELF, ONE, QUIRKY, ROOT, SCOPE, WITHIN, holding, is_short, pick, pick_short, pick_whole}
 import selecting.program.{
   BESIDE,

@@ -1,6 +1,7 @@
 // The standard's own tests: tools/standard.py says where they come from.
 
 import document.document
+import document.settings
 import fs
 import json
 import names.known
@@ -18,7 +19,7 @@ fn number(name: String) -> Int {
   0
 }
 
-fn settings() -> List[Int] {
+fn usual() -> List[Int] {
   var set = List.filled(building.SETTINGS, 0)
   set[building.AROUND] = -1
   set[building.MAX_DEPTH] = 512
@@ -37,7 +38,7 @@ fn test_tokens() -> ! {
   var first = ""
   for line in fs.read("tests/data/tokens.txt").trim().split("\n") {
     let case: List[String] = json.decode(line)
-    var set = settings()
+    var set = usual()
     set[building.ONLY_TOKENS] = 1
     set[building.READING] = match case[1] {
       "RCDATA state" -> plans.READ_TITLE
@@ -84,7 +85,7 @@ fn test_trees() -> ! {
         left++
         continue
       }
-      var set = settings()
+      var set = usual()
       set[building.WITH_SCRIPTS] = scripts
       var start = 0
       if case[2] != "" {
@@ -128,7 +129,7 @@ fn test_random_pages() -> ! {
   var others: List[String] = []
   for line in fs.read("tests/data/random.txt").trim().split("\n") {
     let case: List[String] = json.decode(line)
-    let got = document.parse_with(case[0], document.Options(scripts: true)).html()
+    let got = document.parse_with(case[0], settings.Options(scripts: true)).html()
     // The empty line at the start of a <pre> is written twice, or it would be
     // lost: html5ever's writer loses it.
     if few_lines(got) == few_lines(case[1]) {
@@ -171,7 +172,7 @@ fn test_what_random_pages_found() {
 }
 
 fn test_what_random_pieces_found() {
-  let options = document.Options()
+  let options = settings.Options()
   // The element around a piece is around it, and not open in it: this stopped
   // the program.
   assert_eq(document.fragment_in("</a><p>x", "a", options).html(), "<p>x</p>")

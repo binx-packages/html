@@ -75,11 +75,11 @@ private fn is_hidden(what: Int) -> Bool {
   )
 }
 
-// Does a space beside this node change nothing? 0 is no node.
+// Is it nothing that a reader sees in a line: a block, a comment, blanks?
 private fn is_apart(n: List[Int], s: Bytes, more: List[Byte], node: Int) -> Bool {
   let what = n[node]
-  if node == 0 or what & KIND != TEXT {
-    return node == 0 or what & KIND != ELEMENT or has_flag(what, known.IS_LINES)
+  if what & KIND != TEXT {
+    return what & KIND != ELEMENT or has_flag(what, known.IS_LINES)
   }
   let ref = n[node + DATA]
   for i in from(ref)..end(ref) {
@@ -90,25 +90,44 @@ private fn is_apart(n: List[Int], s: Bytes, more: List[Byte], node: Int) -> Bool
   true
 }
 
-// Does it have a line of its own in a readable page?
-private fn is_block(n: List[Int], s: Bytes, more: List[Byte], node: Int) -> Bool {
+// Is it a block that shows? Then a space beside it changes nothing.
+private fn is_wall(what: Int) -> Bool {
+  what & KIND == ELEMENT and has_flag(what, known.IS_LINES) and not is_hidden(what)
+}
+
+/*
+  Does it have a line of its own in a readable page? A <script> does where a
+  space changes nothing: among blocks alone (`loose` says so of its parent), or
+  between two of them.
+*/
+private fn is_block(n: List[Int], node: Int, loose: Bool) -> Bool {
   let what = n[node]
   if not has_flag(what, known.IS_LINES) {
     return what & KIND == DOCTYPE
   }
-  not is_hidden(what) or (is_apart(n, s, more, n[node + PREV]) and is_apart(n, s, more, n[node + NEXT]))
+  loose or not is_hidden(what) or (is_wall(n[n[node + PREV]]) and is_wall(n[n[node + NEXT]]))
 }
 
-// Is one of a node's own children a block, so that each has a line?
-private fn holds_lines(n: List[Int], s: Bytes, more: List[Byte], node: Int) -> Bool {
+// What `lined` says of a node's children: LINED when one is a block, so that they
+// start on a line, and LOOSE when none of them is a part of a sentence.
+let LINED = 1
+let LOOSE = 2
+
+private fn lines_of(n: List[Int], s: Bytes, more: List[Byte], node: Int) -> Int {
+  var loose = not (n[node] & KIND == ELEMENT and not has_flag(n[node], known.IS_LINES))
   var child = n[node + FIRST]
+  while child != 0 and loose {
+    loose = is_apart(n, s, more, child)
+    child = n[child + NEXT]
+  }
+  child = n[node + FIRST]
   while child != 0 {
-    if is_block(n, s, more, child) {
-      return true
+    if is_block(n, child, loose) {
+      return loose ? LINED | LOOSE : LINED
     }
     child = n[child + NEXT]
   }
-  false
+  loose ? LOOSE : 0
 }
 
 // ================================================================ pieces
@@ -238,7 +257,7 @@ fn write(n: List[Int], s: Bytes, more: List[Byte], names: List[Int], root: Int, 
   var starts = true          // after a block's tag, or a space: another isn't needed
   var pre = 0
   if readable {
-    lined[0] = holds_lines(n, s, more, root) ? 1 : 0
+    lined[0] = inner ? lines_of(n, s, more, root) : LOOSE
   }
 
   var at = inner ? n[root + FIRST] : root
@@ -266,7 +285,7 @@ fn write(n: List[Int], s: Bytes, more: List[Byte], names: List[Int], root: Int, 
         flows = readable and pre == 0 and not raw
         step = LEAVE
       } else {
-        if readable and pre == 0 and is_block(n, s, more, at) {
+        if readable and pre == 0 and is_block(n, at, lined[deep] & LOOSE != 0) {
           due = out.len() == 0 ? 0 : 2
         }
         starts = starts and kind == ELEMENT and not is_void(what)
@@ -326,14 +345,17 @@ fn write(n: List[Int], s: Bytes, more: List[Byte], names: List[Int], root: Int, 
     } else if step == INSIDE {
       if n[at + FIRST] != 0 and not is_void(what) {
         if readable {
-          let lines = pre == 0 and holds_lines(n, s, more, at)
+          let block = is_block(n, at, lined[deep] & LOOSE != 0)
+          let inside = pre == 0 ? lines_of(n, s, more, at) : 0
+          // In <b> a line would be a space: only what's a block has them.
+          let lines = block and inside & LINED != 0
           deep++
           if deep == lined.len() {
             lined.push(0)
           }
-          lined[deep] = lines ? 1 : 0
+          lined[deep] = lines ? inside : inside & LOOSE
           due = lines ? 2 : 0
-          starts = starts or is_block(n, s, more, at)
+          starts = starts or block
         }
         at = n[at + FIRST]
         step = START
@@ -350,7 +372,7 @@ fn write(n: List[Int], s: Bytes, more: List[Byte], names: List[Int], root: Int, 
       pre = at == pre ? 0 : pre
       step = LEAVE
     } else if step == LEAVE {
-      if readable and pre == 0 and is_block(n, s, more, at) {
+      if readable and pre == 0 and is_block(n, at, lined[deep] & LOOSE != 0) {
         due = 2
         starts = true
       }
@@ -365,8 +387,8 @@ fn write(n: List[Int], s: Bytes, more: List[Byte], names: List[Int], root: Int, 
         at = n[at + PARENT]
         if readable {
           // A space at the end of <b> can as well come after it.
-          let ends = is_block(n, s, more, at)
-          due = lined[deep] == 1 and pre == 0 ? 2 : (ends ? 0 : due)
+          let ends = is_block(n, at, lined[deep - 1] & LOOSE != 0)
+          due = lined[deep] & LINED != 0 and pre == 0 ? 2 : (ends ? 0 : due)
           deep -= 1
         }
         // What is due as a space waits until after the end tag.
@@ -500,7 +522,6 @@ fn write(n: List[Int], s: Bytes, more: List[Byte], names: List[Int], root: Int, 
         for j in 0..(due == 2 ? 2 * level + 1 : 1) {
           out.push(j == 0 and due == 2 ? 10 : 32)
         }
-        starts = due == 1
         due = 0
       }
       let word = escape_of(b, mode)

@@ -1,0 +1,56 @@
+/*
+  document/settings.bx: how a page is read, and where things go in it. An inner
+  part of the html package: use `import html`.
+*/
+
+import reading.building
+
+// How browsers draw a page, by its doctype: as the standard says, or with the
+// mistakes of 1998 that old pages count on.
+enum Mode {
+  Standard = "no-quirks"
+  Almost = "limited-quirks"
+  Old = "quirks"
+}
+
+type Options {
+  // Read the page as a browser that runs scripts does: what's in <noscript> is
+  // text then, and not part of the page.
+  scripts: Bool = false
+
+  // How deep elements go into each other: what's deeper goes beside. Browsers
+  // stop at 512 too.
+  max_depth: Int = 512
+
+  // How often formatting that nobody closed, as in `<b><p><p><p>`, is opened
+  // again in all: a page of a kilobyte could ask for millions.
+  max_reopened: Int = 100_000
+
+  // The longest page: what comes after isn't read. 0 is as much as fits, which is
+  // a gigabyte.
+  max_bytes: Int = 0
+
+  // What the server says that a page is written in, for `parse_bytes`: "utf-8".
+  charset: String = ""
+
+  fn settings(self) -> List[Int] {
+    var set = List.filled(building.SETTINGS, 0)
+    set[building.WITH_SCRIPTS] = self.scripts ? 1 : 0
+    set[building.AROUND] = -1
+    set[building.MAX_DEPTH] = self.max_depth < 8 ? 8 : self.max_depth
+    set[building.MAX_REOPENED] = self.max_reopened
+    set[building.MAX_BYTES] = self.max_bytes
+    set
+  }
+}
+
+// ================================================================ where to put things
+
+// Beside a node, or in it.
+enum Place {
+  Before
+  First
+  Last
+  After
+  Instead
+}

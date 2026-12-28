@@ -8,6 +8,7 @@
 */
 
 import reading.scanning.{is_letter}
+import selecting.compiled.{Compiled, Weight, added, heavier, placed, simple}
 import selecting.letters.{Letters}
 import selecting.program.{
   AFTER,
@@ -72,33 +73,6 @@ let MOST_NESTED = 16
 
 // The stage of a part that isn't looked for in a pass.
 let NO_STAGE = 4095
-
-/*
-  How strong a selector is where styles compete, as CSS counts it: its ids;
-  its classes, attributes and states; its element names.
-*/
-type Weight {
-  ids: Int
-  classes: Int
-  names: Int
-}
-
-type Compiled {
-  // An element has to fit one of them.
-  programs: List[List[Int]]
-  words: Bytes
-
-  // The names in the tests that a page numbers for itself, and where each goes:
-  // program << 32 | place << 1, and 1 for the upper half of the number there.
-  names: List[String]
-  spots: List[Int]
-
-  // For each selector between commas.
-  weights: List[Weight]
-
-  // It has a `:scope`: what fits depends on where the search starts.
-  scoped: Bool
-}
 
 // A name in a part's tests: which number it is for, and which half of it.
 private type Named {
@@ -618,20 +592,6 @@ private type Parser {
   }
 }
 
-private fn added(a: Weight, b: Weight) -> Weight {
-  Weight(a.ids + b.ids, a.classes + b.classes, a.names + b.names)
-}
-
-private fn heavier(a: Weight, b: Weight) -> Weight {
-  if a.ids != b.ids {
-    return a.ids > b.ids ? a : b
-  }
-  if a.classes != b.classes {
-    return a.classes > b.classes ? a : b
-  }
-  a.names > b.names ? a : b
-}
-
 // The longest selector: each thirty selectors between commas are a walk through
 // the page.
 let LONGEST = 10_000
@@ -644,57 +604,6 @@ fn compile(css: String) -> Compiled! {
     some(all) -> all
     none -> compile_any(css)
   }
-}
-
-/*
-  A name, a `.class` or an `#id` alone: what most programs look for, one element
-  after the other. Made at once, it's what compile_any makes of it.
-*/
-fn simple(css: String) -> Compiled? {
-  let s = css.to_bytes()
-  let sign = s.len() > 1 ? s.byte(0) : 0
-  let start = sign == 46 or sign == 35 ? 1 : 0
-  if not is_plain(s, start) {
-    return none
-  }
-  if start == 1 {
-    let is_id = sign == 35
-    let test = is_id ? ID : CLASS
-    return Compiled(
-      [[1, 1, 0, 1, 0, 0, HEADER + PART, HEADER + PART + 3, test, ref(0, s.len() - 1, 0), 0]],
-      s.slice(1, s.len()),
-      [],
-      [],
-      [Weight(is_id ? 1 : 0, is_id ? 0 : 1, 0)],
-      false,
-    )
-  }
-  let number = known_number(s)
-  if number == 0 {
-    return none
-  }
-  Compiled(
-    [[1, 1, 0, 1, 0, 0, HEADER + PART, HEADER + PART + 3, NAME, number, number]],
-    "".to_bytes(),
-    [],
-    [],
-    [Weight(0, 0, 1)],
-    false,
-  )
-}
-
-// Small letters, digits and `-` from here on, and a letter first?
-private fn is_plain(s: Bytes, start: Int) -> Bool {
-  if s.len() <= start or s.byte(start) < 97 or s.byte(start) > 122 {
-    return false
-  }
-  for i in start..s.len() {
-    let b = s.byte(i)
-    if not ((b >= 97 and b <= 122) or (b >= 48 and b <= 57) or b == 45) {
-      return false
-    }
-  }
-  true
 }
 
 fn compile_any(css: String) -> Compiled! {
@@ -718,14 +627,5 @@ private fn numbered(all: Compiled) -> Compiled {
       out.spots.push(all.spots[k])
     }
   }
-  out
-}
-
-fn placed(programs: List[List[Int]], spot: Int, number: Int) -> List[List[Int]] {
-  var out = programs
-  let program = spot >> 32
-  let place = (spot & 4294967295) >> 1
-  let old = out[program][place]
-  out[program][place] = spot & 1 == 0 ? old | number & 4294967295 : old | number << 32
   out
 }

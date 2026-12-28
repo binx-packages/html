@@ -3,8 +3,9 @@
   part of the html package: use `import html`.
 */
 
-import document.document.{Document, Options, parse_with}
+import document.document.{Document, parse_with}
 import document.node.{Node, as_text}
+import document.settings.{Options}
 import reading.letters
 
 // What a page can be written in, for this package.

@@ -4,8 +4,8 @@
   package: use `import html`.
 */
 
-import document.document.{Options}
 import document.node.{Attribute, Kind, Node, as_text}
+import document.settings.{Options}
 import reading.building
 import reading.letters
 import tree.arena

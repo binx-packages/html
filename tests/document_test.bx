@@ -306,9 +306,9 @@ fn test_what_was_taken_out() {
   // Nor has a text an element for what is around.
   page.wrap(page.pick("p"), "only words")
   page.wrap_all(page.pick("nothing"), "<div></div>")
-  assert_eq(page.html(), "only words<p>b</p>only words<p>back</p>")
+  assert_eq(page.html(), "<p>b</p><p>back</p>")
   page.wrap(page.pick("p:last-child"), "<!--c--><div>x<i></i></div>")
-  assert_eq(page.html(), "only words<p>b</p>only words<!--c--><div>x<i><p>back</p></i></div>")
+  assert_eq(page.html(), "<p>b</p><!--c--><div>x<i><p>back</p></i></div>")
 }
 
 fn test_a_page_that_is_too_long() {
@@ -441,4 +441,36 @@ fn test_mistakes_stop_the_program() {
   assert_stops(spawn other_selection(), "html: these nodes are of another page")
   assert_stops(spawn bad_selector(), "html: the selector `p[`")
   assert_stops(spawn bad_rules(), "html: <script> can't be allowed")
+}
+
+// ---------------------------------------------------------------- what random pages alone had tried
+
+fn test_ends_of_a_template_that_isnt_open() {
+  let same = "<html><head><title>x</title></head><body>y</body></html>"
+  assert_eq(html.parse("<head><title>x</title></template>y").html(), same)
+  assert_eq(html.parse("<head><title>x</title></head></template>y").html(), same)
+}
+
+fn test_text_in_pieces() {
+  let page = html.parse("a</x>b< c< d<b>e</x>f&g< h")
+  assert_eq(page.text(), "ab< c< def&g< h")
+  assert_eq(html.fragment_in("a<form>b", "form", html.Options()).html(), "ab")
+}
+
+fn test_lines_of_a_table_and_of_a_pre() {
+  let page = html.parse("<table><tr><td>one<td>two<tr><th>three<th></table><pre>a\n  b\n</pre>x  y<script>z</script>")
+  assert_eq(page.lines(), ["one two", "three", "a", "  b", "x y"])
+}
+
+// There's nothing in the HTML to go into: nothing changes. The words
+// themselves went into the page once.
+fn test_wrapping_in_no_element() {
+  var page = html.fragment("<b><u>x</u></b>")
+  page.wrap(page.pick("b"), "text")
+  page.wrap_all(page.pick("b"), "<!--c-->")
+  page.wrap_inner(page.pick("b"), "")
+  page.wrap_inner(page.pick("b"), "text")
+  assert_eq(page.html(), "<b><u>x</u></b>")
+  page.wrap(page.pick("u"), "a<i>b</i>c")
+  assert_eq(page.html(), "<b>a<i>b<u>x</u></i>c</b>")
 }

@@ -9,8 +9,10 @@ import cleaning.styles.{styles_left}
 import cleaning.sweep
 import cleaning.table.{Maker, Table, starts_with_one}
 import cleaning.usual
-import document.document.{Document, Options, read_piece}
+import document.document.{Document}
 import document.node.{Node, words_of}
+import document.pieces.{read_piece}
+import document.settings.{Options}
 import names.known
 import tree.arena
 import tree.page.{Page}

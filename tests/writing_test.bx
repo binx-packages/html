@@ -4,10 +4,12 @@
 */
 
 import document.document
+import document.settings
 import document.encodings
 import document.tokens
 import fs
 import json
+import math
 
 fn again(text: String) -> String {
   document.fragment(text).html()
@@ -122,7 +124,7 @@ fn test_tokens() {
 // ---------------------------------------------------------------- encodings
 
 fn read(data: List[Byte], charset: String) -> String! {
-  encodings.parse_bytes(data.to_bytes(), document.Options(charset: charset)).text()
+  encodings.parse_bytes(data.to_bytes(), settings.Options(charset: charset)).text()
 }
 
 fn bytes_of(start: String, more: List[Int]) -> List[Byte] {
@@ -190,4 +192,34 @@ fn test_bytes_that_arent_utf8() -> ! {
 
 fn test_a_mark_at_the_start_of_a_text() {
   assert_eq(document.parse("﻿<p>x").html(), "<html><head></head><body><p>x</p></body></html>")
+}
+
+// A word of one letter kept the space before it, and lost the one after.
+fn test_words_of_one_letter_when_readable() {
+  let page = document.parse("<p>rye &amp; oats, a b c <b> d </b> e <i>f</i> g</p>")
+  assert_eq((page.find("p") ?? page.whole()).readable(), "<p>rye &amp; oats, a b c <b>d</b> e <i>f</i> g</p>")
+  assert_eq(document.parse(page.readable()).words(), page.words())
+}
+
+// Whatever the words and the tags in a line, a reader sees the same.
+fn test_readable_says_the_same() {
+  let bits = ["a", "bc", " ", " ", "  ", "&amp;", "&lt;", "é", "<b>", "</b>", "<i>", "</i>", "<br>", "\n", "<p>", "&nbsp;", "<img src=x>", "<!--c-->", "<script>x</script>", "<div>", "</div>", "<li>", "<table><td>", "</table>", "<span>", "</span>"]
+  for _i in 0..3000 {
+    var text = ""
+    for _k in 0..math.random_int(1, 25) {
+      text = text + bits[math.random_int(0, bits.len() - 1)]
+    }
+    let page = document.parse(text)
+    let other = document.parse(page.readable())
+    assert(other.words() == page.words(), json.encode([text, page.readable(), other.words(), page.words()]))
+    assert_eq(other.lines().len(), page.lines().len())
+  }
+}
+
+// A script gets a line where a space changes nothing, and only there.
+fn test_scripts_when_readable() {
+  let script = "<script>x</script>"
+  assert_eq(document.fragment("a{script}b").readable(), "a{script}b")
+  assert_eq(document.fragment("<p>a</p>{script}<p>b</p>c").readable(), "<p>a</p>\n{script}\n<p>b</p>\nc")
+  assert_eq(document.fragment("<p>a</p>{script}{script} <!--c-->").readable(), "<p>a</p>\n{script}\n{script}\n<!--c-->")
 }

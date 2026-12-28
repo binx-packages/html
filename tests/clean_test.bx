@@ -5,7 +5,8 @@
 
 import cleaning.cleaner.{clean, cleaner}
 import cleaning.rules
-import document.document.{Document, Options, fragment, parse_with}
+import document.document.{Document, fragment, parse_with}
+import document.settings.{Options}
 import fs
 import json
 

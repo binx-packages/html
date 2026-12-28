@@ -6,7 +6,8 @@
 import document.selection.{Selection}
 import reading.scanning.{is_space}
 import selecting.choose
-import selecting.parse.{Compiled, compile}
+import selecting.compiled.{Compiled}
+import selecting.parse.{compile}
 import tree.arena
 import tree.page.{Page}
 import tree.spreading.{nearest_all}

@@ -8,7 +8,7 @@
 
 import document.node.{Node, Nodes, fits, nodes_of, sure}
 import selecting.choose
-import selecting.parse.{Compiled}
+import selecting.compiled.{Compiled}
 import tree.arena
 import tree.page.{Page}
 import tree.spreading.{along_all, beside_all, beside_each, children_of, holding_one, nearest_all, parent_of_each, within_all}

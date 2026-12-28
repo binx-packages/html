@@ -4,6 +4,7 @@
 */
 
 import html
+import selecting.compiled
 import selecting.parse
 
 let CARDS = """
@@ -222,7 +223,7 @@ fn test_wrong_selectors_say_where() {
 // A name, a class or an id alone has a way of its own: the same comes out.
 fn test_simple_selectors_are_like_any() -> ! {
   for css in ["p", "h1", "lineargradient", "g", ".price", ".a-1", "#p1"] {
-    let short = parse.simple(css) ?? parse.compile_any("*")
+    let short = compiled.simple(css) ?? parse.compile_any("*")
     let long = parse.compile_any(css)
     assert(short.programs == long.programs, css)
     assert(short.words == long.words, css)
@@ -230,7 +231,7 @@ fn test_simple_selectors_are_like_any() -> ! {
     assert_eq([short.weights[0].ids, short.weights[0].classes, short.weights[0].names], [long.weights[0].ids, long.weights[0].classes, long.weights[0].names])
   }
   for css in ["", ".", "#", "P", "x-y", "p b", ".é", ".1", "linearGradient", "p,", "a.b"] {
-    match parse.simple(css) {
+    match compiled.simple(css) {
       some(_one) -> assert(false, css)
       none -> {}
     }

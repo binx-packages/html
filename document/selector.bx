@@ -6,7 +6,8 @@
 import document.node.{Node, first_of, fits, nearest}
 import document.selection.{Selection, kept}
 import selecting.choose
-import selecting.parse.{Compiled, Weight, compile}
+import selecting.compiled.{Compiled, Weight}
+import selecting.parse.{compile}
 
 /*
   Reads a selector, whoever wrote it: a wrong one fails, saying where. One in
