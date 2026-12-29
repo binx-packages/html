@@ -1,6 +1,6 @@
 # html
 
-Reads, searches, changes, writes and cleans HTML, for [BinX](https://binx-lang.org). In PHP these are `Dom\HTMLDocument`, Symfony's `DomCrawler` and its `HtmlSanitizer`; in JavaScript, jQuery on a page.
+Reads, searches, changes, writes and cleans HTML, for [BinX](https://binx-lang.org).
 
 ```binx
 import html
