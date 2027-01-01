@@ -269,3 +269,9 @@ fn test_a_prefix_and_a_base() {
   let set = rules.Rules(rel: NO_REL, id_prefix: "u-", base: "https://example.com/a/").allow("p", ["id"])
   assert_eq(left(set, "<p id=x>y</p><img src=b.png>"), "<p id=\"u-x\">y</p><img src=\"https://example.com/a/b.png\">")
 }
+
+// A letter of two bytes is never cut in half, wherever a stranger puts it.
+fn test_accents_in_an_address() {
+  assert_eq(whole("https://café.example/été/?é#é", "à?q=é"), "https://café.example/été/à?q=é")
+  assert_eq(whole("https://café.example", "/prix"), "https://café.example/prix")
+}

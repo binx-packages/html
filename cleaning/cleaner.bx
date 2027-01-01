@@ -363,7 +363,7 @@ private fn stepped(steps: List[String], step: String) -> List[String] {
 // Where the first of these letters is from `start` on, or the end.
 private fn after(text: String, start: Int, letters: String) -> Int {
   for i in start..text.len() {
-    if letters.contains(text.slice(i, i + 1)) {
+    if text.byte(i) < 128 and letters.contains(text.slice(i, i + 1)) {
       return i
     }
   }
